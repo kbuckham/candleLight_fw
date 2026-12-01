@@ -30,38 +30,96 @@
 #include <math.h>
 #include "hal_include.h"
 #include "hsi_trim.h"
-RCC_TypeDef sim_rcc; USB_TypeDef sim_usb;
-static double ticks;          /* TIM2 ticks (us of HSI time) */
-static double e0, step_true;  /* HSI error at trim 64, error per trim unit */
+
+RCC_TypeDef sim_rcc;
+USB_TypeDef sim_usb;
+
+static double ticks;          /* TIM2 ticks: us of HSI16 time */
+static double e0, step_true;  /* HSI16 error at trim 64, error per trim unit (fractions) */
+static double drift;          /* HSI16 drift per second of true time (fraction) */
+
 uint32_t timer_get(void) { return (uint32_t)ticks; }
 uint32_t HAL_GetTick(void) { return (uint32_t)(ticks / 1000.0); }
+
 static int trim(void) { return (RCC->ICSCR >> 24) & 0x7f; }
-static double freq(void) { return 1.0 + e0 + (trim() - 64) * step_true; }
+static double freq(double t) { return 1.0 + e0 + drift * t / 1e6 + (trim() - 64) * step_true; }
+
+static double uniform(void) { return rand() / (double)RAND_MAX; }
+
+/*
+ * args: e0_ppm step_ppm jitter_us outlier_p seconds seed
+ *       [drift_ppm_per_s] [burst_every_ms] [burst_us] [host_ppm] [poll_us]
+ * Prints the final state and the worst HSI16 error (vs the true clock) over
+ * the second half of the run.
+ */
 int main(int argc, char **argv)
 {
-	e0 = atof(argv[1]) / 1e6; step_true = atof(argv[2]) / 1e6;
-	double jitter_us = atof(argv[3]); double outlier_p = atof(argv[4]);
-	int seconds = atoi(argv[5]);
-	srand(atoi(argv[6]));
-	RCC->ICSCR = 64u << 24;
-	double t = 0; /* true time, us */
-	uint16_t fn = 0; double next_sof = 1000; double next_poll = 0;
-	double pending_sof = -1;
-	int printed = 0;
-	while (t < seconds * 1e6) {
-		double dt = 10; t += dt; ticks += dt * freq();
-		if (t >= next_sof) { fn = (fn + 1) & 0x7ff; sim_usb.FNR = fn; next_sof += 1000;
-			double lat = jitter_us * rand() / (double)RAND_MAX;
-			if (rand() / (double)RAND_MAX < outlier_p) lat = 1500;
-			pending_sof = t + lat; }
-		if (pending_sof >= 0 && t >= pending_sof) { hsi_trim_sof(); pending_sof = -1; }
-		if (t >= next_poll) { hsi_trim_poll(); next_poll += 100; }
-		if ((int)(t / 1e6) > printed) { printed = (int)(t/1e6);
-			struct hsi_trim_status s; hsi_trim_get_status(&s);
-			if (printed <= 10 || printed % 10 == 0)
-			printf("t=%3ds trim=%d err_meas=%+6d real=%+7.0f step=%d lock=%d adj=%u\n", printed, s.trim, s.err_ppm, (freq()-1)*1e6, s.step_ppm, s.locked, s.adjustments); }
+	if (argc < 7) {
+		fprintf(stderr, "usage: %s e0_ppm step_ppm jitter_us outlier_p seconds seed "
+				"[drift_ppm_per_s burst_every_ms burst_us host_ppm poll_us]\n", argv[0]);
+		return 2;
 	}
-	struct hsi_trim_status s; hsi_trim_get_status(&s);
-	printf("FINAL real=%+.0f ppm trim=%d adj=%u\n", (freq()-1)*1e6, s.trim, s.adjustments);
+	e0 = atof(argv[1]) / 1e6;
+	step_true = atof(argv[2]) / 1e6;
+	const double jitter_us = atof(argv[3]);
+	const double outlier_p = atof(argv[4]);
+	const int seconds = atoi(argv[5]);
+	srand(atoi(argv[6]));
+	drift = (argc > 7 ? atof(argv[7]) : 0) / 1e6;
+	const double burst_every_ms = argc > 8 ? atof(argv[8]) : 0;   /* EP0-style ISR blocking */
+	const double burst_us = argc > 9 ? atof(argv[9]) : 0;
+	const double host = (argc > 10 ? atof(argv[10]) : 0) / 1e6;   /* host SOF period error */
+	const double poll_us = argc > 11 ? atof(argv[11]) : 100;
+
+	RCC->ICSCR = 64u << 24;
+
+	const double sof_period = 1000.0 * (1.0 + host);
+	double t = 0;                 /* true time, us */
+	uint16_t fn = 0;
+	double next_sof = sof_period, next_poll = 0, pending_sof = -1;
+	double next_burst = burst_every_ms > 0 ? burst_every_ms * 1000 : -1, burst_end = -1;
+	double worst = 0;
+
+	while (t < seconds * 1e6) {
+		const double dt = 10;
+		t += dt;
+		ticks += dt * freq(t);
+
+		if (next_burst > 0 && t >= next_burst) {
+			burst_end = t + burst_us;
+			next_burst += burst_every_ms * 1000;
+		}
+		if (t >= next_sof) {
+			fn = (fn + 1) & 0x7ff;
+			sim_usb.FNR = fn;
+			next_sof += sof_period;
+			double lat = jitter_us * uniform();
+			if (uniform() < outlier_p) {
+				lat = 1500;
+			}
+			pending_sof = t + lat;
+		}
+		/* the SOF interrupt can't run while the ISR is busy with a burst */
+		if (pending_sof >= 0 && t >= pending_sof && t >= burst_end) {
+			hsi_trim_sof();
+			pending_sof = -1;
+		}
+		if (t >= next_poll) {
+			hsi_trim_poll();
+			next_poll += poll_us;
+		}
+		if (t > seconds * 1e6 / 2) {
+			/* error relative to the host's idea of time, which is what the trim targets */
+			const double e = fabs((freq(t) * (1.0 + host) - 1.0) * 1e6);
+			if (e > worst) {
+				worst = e;
+			}
+		}
+	}
+
+	struct hsi_trim_status s;
+	hsi_trim_get_status(&s);
+	printf("worst2nd=%.0f ppm trim=%d adj=%u lock=%d step=%d\n",
+		   worst, s.trim, s.adjustments, s.locked, s.step_ppm);
 	return 0;
 }

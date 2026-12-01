@@ -244,7 +244,8 @@ bool can_receive(can_data_t *channel, struct gs_host_frame *rx_frame)
 		rx_frame->classic_can->data[6] = (fifo->RDHR >> 16) & 0xFF;
 		rx_frame->classic_can->data[7] = (fifo->RDHR >> 24) & 0xFF;
 
-		can->RF0R |= CAN_RF0R_RFOM0;         // release FIFO
+		// release FIFO; a plain write, so FOVR0 (write 1 to clear) isn't cleared by accident
+		can->RF0R = CAN_RF0R_RFOM0;
 
 		return true;
 	} else {

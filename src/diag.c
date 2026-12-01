@@ -24,7 +24,7 @@
  */
 
 /*
- * Example: "rst=PIN,SFT up=1234s trim=66/64 err=+812 step=3100 lock=1 adj=2 ovf=0"
+ * Example: "ovf=0 up=1234s trim=66/64 err=+812 step=3100 lock=1 adj=2 rst=PIN,SFT"
  *
  * rst:  reset cause(s) of this boot (SFT alone = fault reset)
  * up:   seconds since boot
@@ -133,7 +133,9 @@ void diag_format(char *buf, size_t size, const USBD_GS_CAN_HandleTypeDef *hcan)
 		overflows += hcan->channels[i].rx_overflows;
 	}
 
-	out_reset_flags(&o, device_reset_flags());
+	/* most important first; the reset flags (longest) last, so a cut only hits them */
+	out_str(&o, "ovf=");
+	out_int(&o, (int32_t)overflows, false);
 	out_str(&o, " up=");
 	out_int(&o, (int32_t)(HAL_GetTick() / 1000), false);
 	out_str(&o, "s trim=");
@@ -152,8 +154,8 @@ void diag_format(char *buf, size_t size, const USBD_GS_CAN_HandleTypeDef *hcan)
 	out_int(&o, trim.locked, false);
 	out_str(&o, " adj=");
 	out_int(&o, (int32_t)trim.adjustments, false);
-	out_str(&o, " ovf=");
-	out_int(&o, (int32_t)overflows, false);
+	out_str(&o, " ");
+	out_reset_flags(&o, device_reset_flags());
 }
 
 #endif

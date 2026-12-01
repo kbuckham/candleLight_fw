@@ -43,7 +43,9 @@
  *
  * Correction: HSITRIM moves HSI16 in steps of a few tenths of a percent.
  * Step one trim unit at a time while the error is more than half a step, and
- * learn the size and direction of a step from what it actually did. The trim
+ * learn the size and direction of a step from what it actually did, using
+ * the first pair of agreeing windows after the step. The direction is only
+ * reversed when two steps in a row say so. The trim
  * stays within MAX_OFFSET units of its start value, so a bad measurement can't
  * detune the clock far.
  *
@@ -93,8 +95,12 @@ static struct {
 	int32_t prev_err;
 	int32_t err_before_step;
 	int8_t last_step;
+	uint8_t flip_votes;
 	struct hsi_trim_status status;
 } st;
+
+/* copy of st.status for the USB interrupt (diagnostics), updated atomically */
+static struct hsi_trim_status published;
 
 static uint8_t hsi_trim_read(void)
 {
@@ -109,10 +115,18 @@ void hsi_trim_sof(void)
 	sof.seq++;
 }
 
+/* Called from the USB interrupt, which the main loop can't preempt. */
 void hsi_trim_get_status(struct hsi_trim_status *status)
 {
-	*status = st.status;
+	*status = published;
 	status->trim = hsi_trim_read();
+}
+
+static void hsi_trim_publish(void)
+{
+	bool was_irq_enabled = disable_irq();
+	published = st.status;
+	restore_irq(was_irq_enabled);
 }
 
 static void hsi_trim_restart(void)
@@ -148,6 +162,7 @@ static void hsi_trim_learn(int32_t err_after)
 	/* change in error per +1 trim unit */
 	const int32_t effect = (err_after - st.err_before_step) * st.last_step;
 	const int32_t size = abs(effect);
+	const int8_t direction = (effect > 0) ? 1 : -1;
 
 	st.step_pending = false;
 
@@ -155,7 +170,13 @@ static void hsi_trim_learn(int32_t err_after)
 		return; /* implausible, probably a disturbed measurement */
 	}
 
-	st.direction = (effect > 0) ? 1 : -1;
+	if (direction != st.direction) {
+		if (++st.flip_votes < 2) {
+			return; /* reverse only if the next step agrees */
+		}
+		st.direction = direction;
+	}
+	st.flip_votes = 0;
 	st.status.step_ppm = (st.status.step_ppm + size) / 2;
 }
 
@@ -163,10 +184,6 @@ static void hsi_trim_evaluate(int32_t err)
 {
 	st.status.err_ppm = err;
 	st.status.valid = true;
-
-	if (st.step_pending) {
-		hsi_trim_learn(err);
-	}
 
 	if (!st.have_prev || abs(err - st.prev_err) > AGREE_PPM) {
 		st.prev_err = err;
@@ -176,6 +193,11 @@ static void hsi_trim_evaluate(int32_t err)
 
 	const int32_t avg = (err + st.prev_err) / 2;
 	st.prev_err = err;
+
+	/* learn from an agreeing pair of windows, never from a single one */
+	if (st.step_pending) {
+		hsi_trim_learn(avg);
+	}
 
 	if (abs(avg) <= st.status.step_ppm / 2 + MARGIN_PPM) {
 		st.status.locked = true;
@@ -197,6 +219,7 @@ void hsi_trim_poll(void)
 		st.status.trim_reset = st.trim_reset;
 		st.status.step_ppm = STEP_INIT_PPM;
 		st.seen_tick = now;
+		hsi_trim_publish();
 	}
 
 	bool was_irq_enabled = disable_irq();
@@ -248,4 +271,5 @@ void hsi_trim_poll(void)
 	st.start_fn = fn;
 
 	hsi_trim_evaluate(err);
+	hsi_trim_publish();
 }

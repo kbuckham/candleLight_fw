@@ -217,6 +217,10 @@ void can_enable(struct can_channel *channel, const uint32_t feature)
 
 	board_phy_power_set(channel, true);
 	can_drv_enable(channel);
+
+	/* don't report an overflow from before this session */
+	can_drv_rx_overflow(channel);
+	channel->rx_overflow = false;
 }
 
 void can_disable(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
@@ -345,7 +349,7 @@ void CAN_ReceiveFrame(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 {
 	struct gs_host_frame_object *frame_object;
 
-	if (can_drv_rx_overflow(channel)) {
+	if (can_is_enabled(channel) && can_drv_rx_overflow(channel)) {
 		channel->rx_overflow = true;
 		channel->rx_overflows++;
 	}

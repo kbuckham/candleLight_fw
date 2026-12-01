@@ -34,7 +34,7 @@
  *   python3 -c "import usb.core,usb.util; d=usb.core.find(idVendor=0x1d50,idProduct=0x606f); print(usb.util.get_string(d, 0xE1))"
  */
 #define DIAG_STR_INDEX 0xE1
-#define DIAG_STR_MAX   90 /* USBD_DESC_BUF_SIZE 192 holds 95 UTF-16 chars */
+#define DIAG_STR_MAX   94 /* USBD_DESC_BUF_SIZE 192 holds 95 UTF-16 chars */
 
 #ifdef CONFIG_DIAG_STRING
 void diag_format(char *buf, size_t size, const USBD_GS_CAN_HandleTypeDef *hcan);

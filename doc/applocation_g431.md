@@ -13,7 +13,7 @@ Two builds:
 | Target / file | BOOT0 | Use when |
 |---|---|---|
 | `applocation_g431_fw.bin` | Sets the option bytes once, so PB8 no longer selects the bootloader | Quick replugs or resets landing in the ROM bootloader are a problem, and SWD recovery is acceptable |
-| `applocation_g431_bootpin_fw.bin` | Leaves the option bytes alone; BOOT0 jumper/pads still work | Default for units you can't reach with an ST-Link |
+| `applocation_g431_bootpin_fw.bin` | Leaves the option bytes alone; BOOT0 jumper/pads still work. **No watchdog or fault reset** (a reset would likely land in the bootloader anyway) | Default for units you can't reach with an ST-Link |
 
 ## What's in it
 Based on upstream candleLight `master` (3e0a95d, 2026-11-25). Compared with the `CANable2_MKS_fw.bin` build from PR #176, it adds:
@@ -26,7 +26,7 @@ Based on upstream candleLight `master` (3e0a95d, 2026-11-25). Compared with the 
 | `applocation_g431` only: BOOT0 taken from the option bytes, set once at first start | PB8 is both BOOT0 and CAN RX. A quick replug or a reset while powered could start the ROM bootloader |
 | STM32G4 support: ST HAL v1.2.7, CMSIS device v1.2.6, clock setup and FDCAN pins taken from PR #176 | Upstream has no G4 support |
 | HSI16 (the CAN clock) trimmed against the USB start-of-frame | No crystal: untrimmed HSI16 is about ±1% off, too much for some buses |
-| Watchdog (about 1 s) and a reset instead of a hang on a fault | Any lock-up recovers by itself |
+| `applocation_g431` only: watchdog (about 1 s) and a reset instead of a hang on a fault | Any lock-up recovers by itself |
 | RX FIFO overflow reported to the host (`GS_CAN_FLAG_OVERFLOW`) | Lost frames are visible: Linux counts them, Nightrider warns |
 | Diagnostics string (USB string index 0xE1) | Reset cause, clock trim and error, overflows, uptime for bench tests |
 
@@ -43,12 +43,14 @@ The USB ID stays 1d50:606f, so Linux `gs_usb`, WinUSB and Nightrider see it as a
 - **HSI16 trim** (`src/device/hsi_trim_g4.c`):
   - It measures HSI16 against the host's 1 ms USB start-of-frame and adjusts `HSITRIM` one step at a time.
   - It needs two measurement windows in a row to agree before it changes anything.
-  - It learns the size and direction of a trim step from what each change did.
+  - It learns the size of a trim step from what each change did, using two agreeing windows. It reverses its step direction only when two steps in a row say so.
   - It stays within ±8 steps of the start value.
   - It settles within a few seconds of enumeration. After that it re-checks every second, which tracks temperature drift.
-  - The remaining error is at most half a trim step plus 0.03%. That's about 0.18% if a step is 0.3%; the step size isn't confirmed on hardware yet.
+  - The remaining error is at most half a trim step plus 0.03%, plus the host's own SOF error. That's about 0.18% if a step is 0.3%. If the real step is 0.5% or more, the margin to the bus's ±0.31% is too thin. The step size isn't confirmed on hardware yet; the diagnostics string shows the learned value.
+  - The trim stays within ±8 steps of the start value. A unit further off than that stays off; the diagnostics then show `lock=0`.
   - It only works while USB is active and configured. When suspended, it keeps the last trim.
-  - The host simulation in `tests/hsi_trim/run.sh` covers drift, jitter, wrong guesses of the step direction and size, and the ±8-step limit.
+  - The host simulation `tests/hsi_trim/run.sh` (exits 1 on failure) covers several cases: wrong guesses of the step direction and size, jitter and outliers, bursts where the USB interrupt is busy, drift, a host SOF that is off, slow main-loop polling, and the ±8-step limit.
+  - It does not model trim steps that are uneven or don't increase steadily with the trim value, PLL settling, CAN frames in flight during a change, or USB suspend/replug. Those need the bench.
 
 ## BOOT0 option bytes (`applocation_g431` only): read before flashing
 On its first start the firmware sets `nSWBOOT0 = 0` and `nBOOT0 = 1`, then resets once.
@@ -88,7 +90,8 @@ make -C build applocation_g431_fw applocation_g431_bootpin_fw
 ## Known limits
 - Not tested on hardware yet.
 - No crystal: the CAN clock depends on the HSI16 trim, which is not yet verified on hardware.
-- Watchdog and fault reset with the **`bootpin` build**: a reset while powered probably lands in the ROM bootloader, because the transceiver holds PB8/BOOT0 high. It still needs a replug, the same as the hang it replaces, but the host now sees "STM32 BOOTLOADER". The `applocation_g431` build doesn't have this problem.
+- The **`bootpin` build** has no watchdog and no fault reset. With the BOOT0 pin active, a reset while powered would probably land in the ROM bootloader, because the transceiver holds PB8/BOOT0 high, so a lock-up there still needs a replug.
+- After a debugger has been attached, the fault handler may stop at a breakpoint instead of resetting until the next power-off. This only affects bench units.
 - USB suspend/resume:
   - On suspend, CAN goes off the bus (as upstream). Frames in flight are dropped without an echo.
   - On resume (same session), channels that were running restart with the same settings. The host isn't told; a bus-off state is cleared.
@@ -104,7 +107,7 @@ python3 -c "import usb.core,usb.util; d=usb.core.find(idVendor=0x1d50,idProduct=
 ```
 Example:
 ```
-rst=PIN,SFT up=1234s trim=66/64 err=+812 step=3100 lock=1 adj=2 ovf=0
+ovf=0 up=1234s trim=66/64 err=+812 step=3100 lock=1 adj=2 rst=PIN,SFT
 ```
 | Field | Meaning |
 |---|---|

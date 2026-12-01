@@ -178,9 +178,10 @@ void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef *hfdcan)
  *   interrupted and leaves no working firmware, recovery needs SWD
  *   (e.g. an ST-Link), because the G4 has no "empty flash" boot check.
  *
- * To avoid a reset loop if programming does not stick, try at most once per
- * power-up: after an option-byte reload the OBLRSTF reset flag is set, and
- * we skip the attempt on that boot.
+ * No reset loop if programming does not stick: an attempt ends with an
+ * option-byte reload, which sets OBLRSTF, and a boot with OBLRSTF set skips
+ * the attempt. So it is retried at most once per other reset (power-up,
+ * watchdog, ...).
  */
 void device_boot0_from_option_bytes(void)
 {

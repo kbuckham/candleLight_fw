@@ -486,10 +486,15 @@ THE SOFTWARE.
 	 */
 	#if defined(BOARD_applocation_g431)
 	#define CONFIG_BOOT0_FROM_OPTION_BYTES 1
-	#endif
-
+	/*
+	 * Only with BOOT0 from the option bytes: with the BOOT0 pin active, a
+	 * reset while powered would likely start the ROM bootloader, which is
+	 * no better than the hang it replaces.
+	 */
 	#define CONFIG_WATCHDOG			 1 /* src/watchdog.c */
 	#define CONFIG_RESET_ON_FAULT	 1 /* src/interrupts.c */
+	#endif
+
 	#define CONFIG_HSI_TRIM			 1 /* src/device/hsi_trim_g4.c */
 	#define CONFIG_DIAG_STRING		 1 /* src/diag.c */
 
