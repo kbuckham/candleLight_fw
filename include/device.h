@@ -33,6 +33,10 @@ void device_can_init(can_data_t *channel, const struct board_channel_config *cha
 
 void device_sysclock_config(void);
 
+#if defined(STM32G4)
+uint32_t device_reset_flags(void);
+#endif
+
 #ifdef CONFIG_BOOT0_FROM_OPTION_BYTES
 void device_boot0_from_option_bytes(void);
 #else

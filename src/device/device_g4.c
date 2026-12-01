@@ -35,6 +35,14 @@
 #include "device.h"
 #include "hal_include.h"
 
+/* RCC_CSR reset flags of this boot, saved before HAL_RCC_DeInit() clears them */
+static uint32_t reset_flags;
+
+uint32_t device_reset_flags(void)
+{
+	return reset_flags;
+}
+
 /*
  * HSI16 -> PLL (M=1, N=20): VCO 320 MHz
  *   R=/2 -> SYSCLK 160 MHz
@@ -46,10 +54,15 @@
  */
 void device_sysclock_config(void)
 {
+	reset_flags = RCC->CSR & (RCC_CSR_LPWRRSTF | RCC_CSR_WWDGRSTF | RCC_CSR_IWDGRSTF |
+							  RCC_CSR_SFTRSTF | RCC_CSR_BORRSTF | RCC_CSR_PINRSTF |
+							  RCC_CSR_OBLRSTF);
+
 	/*
 	 * Start from the reset clock state (HSI16, PLL off). After "dfu-util
 	 * ...:leave" the ROM bootloader jumps here without a reset and may leave
 	 * the PLL running as SYSCLK, and then the PLL can't be reconfigured.
+	 * This also clears the reset flags, so the next boot sees only its own.
 	 */
 	HAL_RCC_DeInit();
 
@@ -171,17 +184,13 @@ void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef *hfdcan)
  */
 void device_boot0_from_option_bytes(void)
 {
-	const uint32_t csr = RCC->CSR;
 	const uint32_t optr = FLASH->OPTR;
-
-	/* Clear the reset flags so the next boot sees only its own cause. */
-	__HAL_RCC_CLEAR_RESET_FLAGS();
 
 	if (!(optr & FLASH_OPTR_nSWBOOT0) && (optr & FLASH_OPTR_nBOOT0)) {
 		return; /* already set */
 	}
 
-	if (csr & RCC_CSR_OBLRSTF) {
+	if (reset_flags & RCC_CSR_OBLRSTF) {
 		return; /* tried already this power-up */
 	}
 
