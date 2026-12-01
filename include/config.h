@@ -488,6 +488,11 @@ THE SOFTWARE.
 	#define CONFIG_BOOT0_FROM_OPTION_BYTES 1
 	#endif
 
+	#define CONFIG_WATCHDOG			 1 /* src/watchdog.c */
+	#define CONFIG_RESET_ON_FAULT	 1 /* src/interrupts.c */
+	#define CONFIG_HSI_TRIM			 1 /* src/device/hsi_trim_g4.c */
+	#define CONFIG_DIAG_STRING		 1 /* src/diag.c */
+
 	#define LEDRX_GPIO_Port			 GPIOA
 	#define LEDRX_Pin				 GPIO_PIN_0 /* "Work" LED */
 	#define LEDRX_Mode				 GPIO_MODE_OUTPUT_OD

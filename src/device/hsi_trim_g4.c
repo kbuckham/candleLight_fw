@@ -1,0 +1,251 @@
+/*
+ * The MIT License (MIT)
+ *
+ * Copyright (c) 2026 AppLocation
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ *
+ */
+
+/*
+ * Trim HSI16 against the USB start-of-frame (SOF).
+ *
+ * Boards without a crystal clock FDCAN from HSI16 via the PLL, so the CAN
+ * bit rate is only as accurate as HSI16 (about +-1%). The host sends a SOF
+ * every 1.000 ms (+-0.05% by the USB spec), with an 11-bit frame number.
+ *
+ * TIM2 counts 1 us ticks derived from SYSCLK, i.e. from HSI16. In the SOF
+ * interrupt we record (frame number, TIM2). Over a window of N frames, TIM2
+ * should advance by N * 1000; the difference is the HSI16 error:
+ *
+ *   err_ppm = (ticks - N * 1000) * 1000 / N        (+ = HSI16 runs fast)
+ *
+ * Interrupt latency only affects the two end samples, so the error from it
+ * shrinks with the window length. A delayed boundary sample makes two
+ * neighbouring windows disagree (one +d, one -d), so we act only when two
+ * windows in a row agree.
+ *
+ * Correction: HSITRIM moves HSI16 in steps of a few tenths of a percent.
+ * Step one trim unit at a time while the error is more than half a step, and
+ * learn the size and direction of a step from what it actually did. The trim
+ * stays within MAX_OFFSET units of its start value, so a bad measurement can't
+ * detune the clock far.
+ *
+ * Everything except hsi_trim_sof() runs in the main loop.
+ */
+
+#include <stdlib.h>
+
+#include "hal_include.h"
+#include "hsi_trim.h"
+#include "timer.h"
+#include "util.h"
+
+#define FN_MASK			   0x7FF  /* 11-bit USB frame number */
+
+#define WINDOW_FAST		   256    /* frames (ms) per window until first lock */
+#define WINDOW_SLOW		   1024   /* frames per window once locked */
+#define SOF_TIMEOUT_MS	   20     /* no SOF for this long: start over */
+#define WINDOW_TIMEOUT_MS  1900   /* a window must not exceed the 2048 frame wrap */
+
+#define AGREE_PPM		   500    /* two windows must agree within this */
+#define MARGIN_PPM		   300    /* added to half a step for the dead band */
+#define STEP_INIT_PPM	   3000   /* initial guess for one HSITRIM step */
+#define STEP_MIN_PPM	   500
+#define STEP_MAX_PPM	   8000
+#define MAX_OFFSET		   8      /* trim units away from the start value */
+
+static volatile struct {
+	uint32_t seq;
+	uint32_t ticks;
+	uint16_t fn;
+} sof;
+
+static struct {
+	bool init;
+	bool have_start;
+	bool have_prev;
+	bool step_pending;
+	int8_t direction;           /* +1: a higher trim makes HSI16 faster */
+	uint8_t trim_reset;
+	uint32_t seen_seq;
+	uint32_t seen_tick;
+	uint32_t start_seq;
+	uint32_t start_tick;
+	uint32_t start_ticks;
+	uint16_t start_fn;
+	int32_t prev_err;
+	int32_t err_before_step;
+	int8_t last_step;
+	struct hsi_trim_status status;
+} st;
+
+static uint8_t hsi_trim_read(void)
+{
+	return (RCC->ICSCR & RCC_ICSCR_HSITRIM) >> RCC_ICSCR_HSITRIM_Pos;
+}
+
+/* Called from the USB interrupt on every SOF. */
+void hsi_trim_sof(void)
+{
+	sof.ticks = timer_get();
+	sof.fn = USB->FNR & USB_FNR_FN;
+	sof.seq++;
+}
+
+void hsi_trim_get_status(struct hsi_trim_status *status)
+{
+	*status = st.status;
+	status->trim = hsi_trim_read();
+}
+
+static void hsi_trim_restart(void)
+{
+	st.have_start = false;
+	st.have_prev = false;
+}
+
+static void hsi_trim_step(int32_t err)
+{
+	/* err > 0: HSI16 too fast, so move against "direction" */
+	const int8_t step = (err > 0) ? -st.direction : st.direction;
+	const int32_t trim = (int32_t)hsi_trim_read() + step;
+
+	if (trim < 0 || trim > (int32_t)(RCC_ICSCR_HSITRIM_Msk >> RCC_ICSCR_HSITRIM_Pos) ||
+		abs(trim - (int32_t)st.trim_reset) > MAX_OFFSET) {
+		return;
+	}
+
+	__HAL_RCC_HSI_CALIBRATIONVALUE_ADJUST((uint32_t)trim);
+
+	st.err_before_step = err;
+	st.last_step = step;
+	st.step_pending = true;
+	st.status.adjustments++;
+
+	/* the current window straddles the change, measure afresh */
+	hsi_trim_restart();
+}
+
+static void hsi_trim_learn(int32_t err_after)
+{
+	/* change in error per +1 trim unit */
+	const int32_t effect = (err_after - st.err_before_step) * st.last_step;
+	const int32_t size = abs(effect);
+
+	st.step_pending = false;
+
+	if (size < STEP_MIN_PPM || size > STEP_MAX_PPM) {
+		return; /* implausible, probably a disturbed measurement */
+	}
+
+	st.direction = (effect > 0) ? 1 : -1;
+	st.status.step_ppm = (st.status.step_ppm + size) / 2;
+}
+
+static void hsi_trim_evaluate(int32_t err)
+{
+	st.status.err_ppm = err;
+	st.status.valid = true;
+
+	if (st.step_pending) {
+		hsi_trim_learn(err);
+	}
+
+	if (!st.have_prev || abs(err - st.prev_err) > AGREE_PPM) {
+		st.prev_err = err;
+		st.have_prev = true;
+		return;
+	}
+
+	const int32_t avg = (err + st.prev_err) / 2;
+	st.prev_err = err;
+
+	if (abs(avg) <= st.status.step_ppm / 2 + MARGIN_PPM) {
+		st.status.locked = true;
+		return;
+	}
+
+	st.status.locked = false;
+	hsi_trim_step(avg);
+}
+
+void hsi_trim_poll(void)
+{
+	const uint32_t now = HAL_GetTick();
+
+	if (!st.init) {
+		st.init = true;
+		st.direction = 1;
+		st.trim_reset = hsi_trim_read();
+		st.status.trim_reset = st.trim_reset;
+		st.status.step_ppm = STEP_INIT_PPM;
+		st.seen_tick = now;
+	}
+
+	bool was_irq_enabled = disable_irq();
+	const uint32_t seq = sof.seq;
+	const uint32_t ticks = sof.ticks;
+	const uint16_t fn = sof.fn;
+	restore_irq(was_irq_enabled);
+
+	if (seq != st.seen_seq) {
+		st.seen_seq = seq;
+		st.seen_tick = now;
+	} else if (now - st.seen_tick > SOF_TIMEOUT_MS) {
+		/* no SOFs: not configured, suspended or unplugged */
+		hsi_trim_restart();
+		return;
+	}
+
+	if (!st.have_start) {
+		if (seq == st.start_seq) {
+			return; /* wait for a fresh SOF sample */
+		}
+		st.have_start = true;
+		st.start_seq = seq;
+		st.start_tick = now;
+		st.start_ticks = ticks;
+		st.start_fn = fn;
+		return;
+	}
+
+	if (now - st.start_tick > WINDOW_TIMEOUT_MS) {
+		hsi_trim_restart(); /* frame number may have wrapped */
+		return;
+	}
+
+	const uint32_t frames = (uint32_t)(fn - st.start_fn) & FN_MASK;
+	const uint32_t window = st.status.locked ? WINDOW_SLOW : WINDOW_FAST;
+
+	if (frames < window) {
+		return;
+	}
+
+	const int32_t delta = (int32_t)(ticks - st.start_ticks) - (int32_t)(frames * 1000);
+	const int32_t err = delta * 1000 / (int32_t)frames;
+
+	/* the end of this window starts the next one */
+	st.start_seq = seq;
+	st.start_tick = now;
+	st.start_ticks = ticks;
+	st.start_fn = fn;
+
+	hsi_trim_evaluate(err);
+}

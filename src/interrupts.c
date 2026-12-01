@@ -25,8 +25,33 @@ THE SOFTWARE.
 */
 
 #include <stdint.h>
+#include "config.h"
 #include "hal_include.h"
 
+#ifdef CONFIG_RESET_ON_FAULT
+/*
+ * Reset instead of hanging forever. With a debugger attached, stop first
+ * so the fault can be looked at.
+ */
+static void fault_reset(void)
+{
+	if (CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) {
+		__asm__ ("BKPT");
+	}
+
+	NVIC_SystemReset();
+}
+
+void NMI_Handler(void)
+{
+	fault_reset();
+}
+
+void HardFault_Handler(void)
+{
+	fault_reset();
+}
+#else
 void NMI_Handler(void)
 {
 	__asm__ ("BKPT");
@@ -38,6 +63,7 @@ void HardFault_Handler(void)
 	__asm__ ("BKPT");
 	while (1);
 }
+#endif
 
 void SysTick_Handler(void)
 {
@@ -53,8 +79,12 @@ void USB_Handler(void)
 
 void Default_Handler(void)
 {
+#ifdef CONFIG_RESET_ON_FAULT
+	fault_reset();
+#else
 	__asm__ ("BKPT");
 	while (1);
+#endif
 }
 
 extern void Reset_Handler(void);

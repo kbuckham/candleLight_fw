@@ -25,6 +25,10 @@ Based on upstream candleLight `master` (3e0a95d, 2026-11-25). Compared with the 
 | CAN restarts after a USB suspend/resume | Before, CAN was switched off on suspend and never back on, while the host thought the channel was still open |
 | `applocation_g431` only: BOOT0 taken from the option bytes, set once at first start | PB8 is both BOOT0 and CAN RX. A quick replug or a reset while powered could start the ROM bootloader |
 | STM32G4 support: ST HAL v1.2.7, CMSIS device v1.2.6, clock setup and FDCAN pins taken from PR #176 | Upstream has no G4 support |
+| HSI16 (the CAN clock) trimmed against the USB start-of-frame | No crystal: untrimmed HSI16 is about ±1% off, too much for some buses |
+| Watchdog (about 1 s) and a reset instead of a hang on a fault | Any lock-up recovers by itself |
+| RX FIFO overflow reported to the host (`GS_CAN_FLAG_OVERFLOW`) | Lost frames are visible: Linux counts them, Nightrider warns |
+| Diagnostics string (USB string index 0xE1) | Reset cause, clock trim and error, overflows, uptime for bench tests |
 
 USB names:
 - Manufacturer: "AppLocation"
@@ -35,7 +39,16 @@ The USB ID stays 1d50:606f, so Linux `gs_usb`, WinUSB and Nightrider see it as a
 
 ## Clocks
 - SYSCLK is 160 MHz from HSI16 through the PLL. FDCAN runs at 80 MHz from PLL Q.
-- **These boards have no crystal.** The CAN bit rate is only as accurate as HSI16 (about ±1%). With Linux-style bit timing a bus tolerates roughly ±0.3% per node at ≤500 kbit/s, so a unit at the edge of its range may fail to transmit. **This build does not fix that.** Trimming HSI16 against the USB start-of-frame is the planned fix; it needs a bench measurement first.
+- **These boards have no crystal.** Untrimmed, the CAN bit rate is only as accurate as HSI16 (about ±1%). With Linux-style bit timing a bus tolerates roughly ±0.3% per node at ≤500 kbit/s.
+- **HSI16 trim** (`src/device/hsi_trim_g4.c`):
+  - It measures HSI16 against the host's 1 ms USB start-of-frame and adjusts `HSITRIM` one step at a time.
+  - It needs two measurement windows in a row to agree before it changes anything.
+  - It learns the size and direction of a trim step from what each change did.
+  - It stays within ±8 steps of the start value.
+  - It settles within a few seconds of enumeration. After that it re-checks every second, which tracks temperature drift.
+  - The remaining error is at most half a trim step plus 0.03%. That's about 0.18% if a step is 0.3%; the step size isn't confirmed on hardware yet.
+  - It only works while USB is active and configured. When suspended, it keeps the last trim.
+  - The host simulation in `tests/hsi_trim/run.sh` covers drift, jitter, wrong guesses of the step direction and size, and the ±8-step limit.
 
 ## BOOT0 option bytes (`applocation_g431` only): read before flashing
 On its first start the firmware sets `nSWBOOT0 = 0` and `nBOOT0 = 1`, then resets once.
@@ -74,8 +87,8 @@ make -C build applocation_g431_fw applocation_g431_bootpin_fw
 
 ## Known limits
 - Not tested on hardware yet.
-- No crystal, so the CAN clock tolerance is as described above.
-- No watchdog. Upstream candleLight has none either; it's planned.
+- No crystal: the CAN clock depends on the HSI16 trim, which is not yet verified on hardware.
+- Watchdog and fault reset with the **`bootpin` build**: a reset while powered probably lands in the ROM bootloader, because the transceiver holds PB8/BOOT0 high. It still needs a replug, the same as the hang it replaces, but the host now sees "STM32 BOOTLOADER". The `applocation_g431` build doesn't have this problem.
 - USB suspend/resume:
   - On suspend, CAN goes off the bus (as upstream). Frames in flight are dropped without an echo.
   - On resume (same session), channels that were running restart with the same settings. The host isn't told; a bus-off state is cleared.
@@ -83,3 +96,23 @@ make -C build applocation_g431_fw applocation_g431_bootpin_fw
 - A USB reset on its own leaves running channels as they were (upstream behaviour).
 - The USB OUT endpoint is single-buffered on the G4. PR #176 reported errors with double buffering, and that hasn't been retested.
 - Other boards (F0/F4, bxCAN): the resume restart can hang the USB interrupt if the bus is stuck dominant, since bxCAN waits without a timeout to leave init mode. A normal host open has the same issue today.
+
+## Diagnostics
+Read USB string 0xE1, for example with pyusb:
+```shell
+python3 -c "import usb.core,usb.util; d=usb.core.find(idVendor=0x1d50,idProduct=0x606f); print(usb.util.get_string(d, 0xE1))"
+```
+Example:
+```
+rst=PIN,SFT up=1234s trim=66/64 err=+812 step=3100 lock=1 adj=2 ovf=0
+```
+| Field | Meaning |
+|---|---|
+| `rst` | Reset cause of this boot. IWDG = watchdog; SFT without OBL = fault reset; BOR = power-on |
+| `up` | Seconds since boot |
+| `trim` | HSITRIM now / at start |
+| `err` | Last measured HSI16 error in ppm (+ = fast) |
+| `step` | Learned ppm per trim step |
+| `lock` | 1 = error within the dead band |
+| `adj` | Number of trim changes since boot |
+| `ovf` | CAN RX FIFO overflows since boot |

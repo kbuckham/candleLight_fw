@@ -44,6 +44,8 @@
 #include "usbd_dfu.h"
 #include "usbd_gs_can.h"
 #include "usbd_ioreq.h"
+#include "diag.h"
+#include "hsi_trim.h"
 #include "util.h"
 
 static volatile bool is_usb_suspend_cb;
@@ -825,6 +827,7 @@ static uint8_t USBD_GS_CAN_SOF(struct _USBD_HandleTypeDef *pdev)
 	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
 
 	hcan->sof_timestamp_us = timer_get();
+	hsi_trim_sof();
 
 	return USBD_OK;
 }
@@ -848,6 +851,15 @@ uint8_t *USBD_GS_CAN_GetStrDesc(USBD_HandleTypeDef *pdev, uint8_t index, uint16_
 		case DFU_INTERFACE_STR_INDEX:
 			USBD_GetString((uint8_t *)DFU_INTERFACE_STRING_FS, USBD_DescBuf, length);
 			return USBD_DescBuf;
+#ifdef CONFIG_DIAG_STRING
+		case DIAG_STR_INDEX: {
+			char buf[DIAG_STR_MAX + 1];
+
+			diag_format(buf, sizeof(buf), pdev->pClassData);
+			USBD_GetString((uint8_t *)buf, USBD_DescBuf, length);
+			return USBD_DescBuf;
+		}
+#endif
 		case 0xEE:
 			*length = sizeof(USBD_GS_CAN_WINUSB_STR);
 			memcpy(USBD_DescBuf, USBD_GS_CAN_WINUSB_STR, sizeof(USBD_GS_CAN_WINUSB_STR));

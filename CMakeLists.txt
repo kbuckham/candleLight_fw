@@ -218,6 +218,9 @@ set(
 	include/led.h src/led.c
 	include/timer.h src/timer.c
 	include/util.h src/util.c
+	include/watchdog.h src/watchdog.c
+	include/diag.h src/diag.c
+	include/hsi_trim.h
 
 	src/interrupts.c
 	src/main.c
@@ -440,6 +443,7 @@ function(add_g431_target TGTNAME)
 	target_sources(${TGTNAME}_fw PRIVATE "src/boards/legacy.c")
 	target_sources(${TGTNAME}_fw PRIVATE "src/can/m_can.c")
 	target_sources(${TGTNAME}_fw PRIVATE "src/device/device_g4.c")
+	target_sources(${TGTNAME}_fw PRIVATE "src/device/hsi_trim_g4.c")
 	target_link_options(${TGTNAME}_fw BEFORE PRIVATE ${CPUFLAGS_G4})
 	target_link_libraries(${TGTNAME}_fw PRIVATE STM32_HAL_STM32G431xx STM32_USB_Device_Library_STM32G431xx)
 endfunction()
