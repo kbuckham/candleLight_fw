@@ -305,6 +305,11 @@ static uint8_t USBD_GS_CAN_DeInit(USBD_HandleTypeDef *pdev, uint8_t __maybe_unus
 	usbd_gs_can_purge_to_host_buf(hcan);
 	is_usb_suspend_cb = false;
 
+	/* After a USB reset the host configures the channels again. */
+	for (unsigned int i = 0; i < ARRAY_SIZE(hcan->channels); i++) {
+		can_cancel_resume(&hcan->channels[i]);
+	}
+
 	USBD_LL_CloseEP(pdev, GSUSB_ENDPOINT_IN);
 	USBD_LL_CloseEP(pdev, GSUSB_ENDPOINT_OUT);
 
@@ -1037,13 +1042,20 @@ void USBD_GS_CAN_SuspendCallback(USBD_HandleTypeDef *pdev)
 	for (unsigned int i = 0; i < ARRAY_SIZE(hcan->channels); i++) {
 		can_data_t *channel = &hcan->channels[i];
 
-		can_disable(hcan, channel);
+		can_suspend(hcan, channel);
 	}
 
 	is_usb_suspend_cb = true;
 }
 
-void USBD_GS_CAN_ResumeCallback(USBD_HandleTypeDef __maybe_unused *pdev)
+void USBD_GS_CAN_ResumeCallback(USBD_HandleTypeDef *pdev)
 {
+	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
+
 	is_usb_suspend_cb = false;
+
+	// Restart the channels that were running before the suspend
+	for (unsigned int i = 0; i < ARRAY_SIZE(hcan->channels); i++) {
+		can_resume(&hcan->channels[i]);
+	}
 }

@@ -75,6 +75,15 @@ typedef struct can_channel {
 #if (NUM_CAN_CHANNEL > 1)
 	uint8_t nr;
 #endif
+	/* channel state saved over a USB suspend, see can_suspend() */
+	struct {
+		bool pending;
+		uint32_t feature;
+		enum can_channel_flag flags;
+#ifdef CONFIG_CANFD
+		struct gs_device_tdc tdc;
+#endif
+	} resume;
 } can_data_t;
 
 extern const struct gs_device_bt_const CAN_btconst;

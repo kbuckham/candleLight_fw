@@ -208,6 +208,7 @@ bool can_is_enabled(const struct can_channel *channel)
 
 void can_enable(struct can_channel *channel, const uint32_t feature)
 {
+	can_cancel_resume(channel);
 	led_set_mode(&channel->leds, LED_MODE_NORMAL);
 
 	channel->feature = feature;
@@ -220,6 +221,7 @@ void can_enable(struct can_channel *channel, const uint32_t feature)
 
 void can_disable(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
 {
+	can_cancel_resume(channel);
 	can_drv_disable(channel);
 	board_phy_power_set(channel, false);
 
@@ -233,6 +235,58 @@ void can_disable(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
 	channel->feature = 0;
 
 	led_set_mode(&channel->leds, LED_MODE_OFF);
+}
+
+/*
+ * USB suspend: go off the bus, as before, but remember how the channel was
+ * running. If the host then resumes the bus (USB resume signalling, same
+ * session), can_resume() starts the channel again with the same settings.
+ * Without this the host still thinks the channel is open, but nothing is
+ * sent or received until it is closed and opened again.
+ *
+ * A USB reset or any mode request from the host cancels the pending resume:
+ * the host will configure the channel itself.
+ */
+void can_suspend(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
+{
+	if (!can_is_enabled(channel)) {
+		can_cancel_resume(channel);
+		return;
+	}
+
+	const uint32_t feature = channel->feature;
+	const enum can_channel_flag flags = channel->flags;
+#ifdef CONFIG_CANFD
+	const struct gs_device_tdc tdc = channel->tdc;
+#endif
+
+	can_disable(hcan, channel);
+
+	channel->resume.feature = feature;
+	channel->resume.flags = flags;
+#ifdef CONFIG_CANFD
+	channel->resume.tdc = tdc;
+#endif
+	channel->resume.pending = true;
+}
+
+void can_resume(struct can_channel *channel)
+{
+	if (!channel->resume.pending) {
+		return;
+	}
+
+	/* bittiming and data_bittiming are kept by can_disable() */
+	channel->flags = channel->resume.flags;
+#ifdef CONFIG_CANFD
+	channel->tdc = channel->resume.tdc;
+#endif
+	can_enable(channel, channel->resume.feature);
+}
+
+void can_cancel_resume(struct can_channel *channel)
+{
+	channel->resume.pending = false;
 }
 
 void CAN_SendFrame(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
