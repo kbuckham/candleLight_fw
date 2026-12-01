@@ -1,4 +1,7 @@
 # candleLight_gsusb
+
+> **AppLocation fork.** This fork adds an STM32G431 target, `applocation_g431`, for MKS CANable V2.0-style boards. See [doc/applocation_g431.md](doc/applocation_g431.md). Everything else is upstream [candle-usb/candleLight_fw](https://github.com/candle-usb/candleLight_fw).
+
 [![Build](https://github.com/candle-usb/candleLight_fw/actions/workflows/ci.yml/badge.svg)](https://github.com/candle-usb/candleLight_fw/actions)
 
 This is firmware for certain STM32F042x/STM32F072xB-based USB-CAN adapters, notably:
