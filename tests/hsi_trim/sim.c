@@ -25,6 +25,7 @@
 
 /* Host simulation of src/device/hsi_trim_g4.c, run by tests/hsi_trim/run.sh */
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -49,6 +50,7 @@ static double uniform(void) { return rand() / (double)RAND_MAX; }
 /*
  * args: e0_ppm step_ppm jitter_us outlier_p seconds seed
  *       [drift_ppm_per_s] [burst_every_ms] [burst_us] [host_ppm] [poll_us]
+ *       [gap_every_ms] [gap_ms]   (no SOFs for gap_ms, e.g. a suspend)
  * Prints the final state and the worst HSI16 error (vs the true clock) over
  * the second half of the run.
  */
@@ -56,7 +58,8 @@ int main(int argc, char **argv)
 {
 	if (argc < 7) {
 		fprintf(stderr, "usage: %s e0_ppm step_ppm jitter_us outlier_p seconds seed "
-				"[drift_ppm_per_s burst_every_ms burst_us host_ppm poll_us]\n", argv[0]);
+				"[drift_ppm_per_s burst_every_ms burst_us host_ppm poll_us "
+				"gap_every_ms gap_ms]\n", argv[0]);
 		return 2;
 	}
 	e0 = atof(argv[1]) / 1e6;
@@ -70,6 +73,8 @@ int main(int argc, char **argv)
 	const double burst_us = argc > 9 ? atof(argv[9]) : 0;
 	const double host = (argc > 10 ? atof(argv[10]) : 0) / 1e6;   /* host SOF period error */
 	const double poll_us = argc > 11 ? atof(argv[11]) : 100;
+	const double gap_every_ms = argc > 12 ? atof(argv[12]) : 0;
+	const double gap_ms = argc > 13 ? atof(argv[13]) : 0;
 
 	RCC->ICSCR = 64u << 24;
 
@@ -89,6 +94,8 @@ int main(int argc, char **argv)
 			burst_end = t + burst_us;
 			next_burst += burst_every_ms * 1000;
 		}
+		const bool in_gap = gap_every_ms > 0 &&
+							fmod(t / 1000.0, gap_every_ms) > gap_every_ms - gap_ms;
 		if (t >= next_sof) {
 			fn = (fn + 1) & 0x7ff;
 			sim_usb.FNR = fn;
@@ -97,7 +104,9 @@ int main(int argc, char **argv)
 			if (uniform() < outlier_p) {
 				lat = 1500;
 			}
-			pending_sof = t + lat;
+			if (!in_gap) {
+				pending_sof = t + lat;
+			}
 		}
 		/* the SOF interrupt can't run while the ISR is busy with a burst */
 		if (pending_sof >= 0 && t >= pending_sof && t >= burst_end) {

@@ -72,6 +72,7 @@
 #define STEP_MIN_PPM	   500
 #define STEP_MAX_PPM	   8000
 #define MAX_OFFSET		   8      /* trim units away from the start value */
+#define STEP_STALE_MS	   10000  /* learn from a step only within this time */
 
 static volatile struct {
 	uint32_t seq;
@@ -95,6 +96,7 @@ static struct {
 	int32_t prev_err;
 	int32_t err_before_step;
 	int8_t last_step;
+	uint32_t step_tick;
 	uint8_t flip_votes;
 	struct hsi_trim_status status;
 } st;
@@ -129,10 +131,22 @@ static void hsi_trim_publish(void)
 	restore_irq(was_irq_enabled);
 }
 
+/* start a new measurement window (e.g. after a trim change) */
 static void hsi_trim_restart(void)
 {
 	st.have_start = false;
 	st.have_prev = false;
+}
+
+/*
+ * SOFs stopped or a window ran too long: start a new window. A pending step
+ * is kept, since the trim didn't change during the gap; dropping it would
+ * stop the loop from ever learning its direction if gaps are frequent.
+ * It is dropped only when stale, see hsi_trim_evaluate().
+ */
+static void hsi_trim_abort(void)
+{
+	hsi_trim_restart();
 }
 
 static void hsi_trim_step(int32_t err)
@@ -150,6 +164,7 @@ static void hsi_trim_step(int32_t err)
 
 	st.err_before_step = err;
 	st.last_step = step;
+	st.step_tick = HAL_GetTick();
 	st.step_pending = true;
 	st.status.adjustments++;
 
@@ -167,6 +182,7 @@ static void hsi_trim_learn(int32_t err_after)
 	st.step_pending = false;
 
 	if (size < STEP_MIN_PPM || size > STEP_MAX_PPM) {
+		st.flip_votes = 0;
 		return; /* implausible, probably a disturbed measurement */
 	}
 
@@ -194,7 +210,14 @@ static void hsi_trim_evaluate(int32_t err)
 	const int32_t avg = (err + st.prev_err) / 2;
 	st.prev_err = err;
 
-	/* learn from an agreeing pair of windows, never from a single one */
+	/*
+	 * Learn from an agreeing pair of windows, never from a single one. After
+	 * a long gap (drift may have moved HSI16) forget the step and the votes.
+	 */
+	if (st.step_pending && HAL_GetTick() - st.step_tick > STEP_STALE_MS) {
+		st.step_pending = false;
+		st.flip_votes = 0;
+	}
 	if (st.step_pending) {
 		hsi_trim_learn(avg);
 	}
@@ -233,7 +256,7 @@ void hsi_trim_poll(void)
 		st.seen_tick = now;
 	} else if (now - st.seen_tick > SOF_TIMEOUT_MS) {
 		/* no SOFs: not configured, suspended or unplugged */
-		hsi_trim_restart();
+		hsi_trim_abort();
 		return;
 	}
 
@@ -250,7 +273,7 @@ void hsi_trim_poll(void)
 	}
 
 	if (now - st.start_tick > WINDOW_TIMEOUT_MS) {
-		hsi_trim_restart(); /* frame number may have wrapped */
+		hsi_trim_abort(); /* frame number may have wrapped */
 		return;
 	}
 
