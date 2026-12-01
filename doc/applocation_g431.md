@@ -8,15 +8,22 @@ This is an AppLocation build. It is not made or supported by Makerbase, LC Techn
 
 **Status:** builds; **not yet tested on hardware.**
 
+Two builds:
+
+| Target / file | BOOT0 | Use when |
+|---|---|---|
+| `applocation_g431_fw.bin` | Sets the option bytes once, so PB8 no longer selects the bootloader | Quick replugs or resets landing in the ROM bootloader are a problem, and SWD recovery is acceptable |
+| `applocation_g431_bootpin_fw.bin` | Leaves the option bytes alone; BOOT0 jumper/pads still work | Default for units you can't reach with an ST-Link |
+
 ## What's in it
 Based on upstream candleLight `master` (3e0a95d, 2026-11-25). Compared with the `CANable2_MKS_fw.bin` build from PR #176, it adds:
 
 | Change | Why |
 |---|---|
 | Upstream code since 2024, including the 2026-06-11 USB-reset fix (`6666d98`, `141ae17`) | PR #176 stops sending frames to the PC after a USB reset during a transfer, until unplugged |
-| HSI48 trimmed to the USB start-of-frame (CRS) | The USB clock stays accurate over temperature |
+| HSI48 trimmed to the USB start-of-frame (CRS) | The **USB** clock stays accurate over temperature. This does **not** affect the CAN clock (see Clocks) |
 | CAN restarts after a USB suspend/resume | Before, CAN was switched off on suspend and never back on, while the host thought the channel was still open |
-| BOOT0 taken from the option bytes, set once at first start | PB8 is both BOOT0 and CAN RX. A quick replug or a reset while powered could start the ROM bootloader |
+| `applocation_g431` only: BOOT0 taken from the option bytes, set once at first start | PB8 is both BOOT0 and CAN RX. A quick replug or a reset while powered could start the ROM bootloader |
 | STM32G4 support: ST HAL v1.2.7, CMSIS device v1.2.6, clock setup and FDCAN pins taken from PR #176 | Upstream has no G4 support |
 
 USB names:
@@ -28,9 +35,9 @@ The USB ID stays 1d50:606f, so Linux `gs_usb`, WinUSB and Nightrider see it as a
 
 ## Clocks
 - SYSCLK is 160 MHz from HSI16 through the PLL. FDCAN runs at 80 MHz from PLL Q.
-- **These boards have no crystal.** The CAN bit rate is only as accurate as HSI16 (about ±1%), which may be too much for some buses. Trimming HSI16 against USB is planned, but not done.
+- **These boards have no crystal.** The CAN bit rate is only as accurate as HSI16 (about ±1%). With Linux-style bit timing a bus tolerates roughly ±0.3% per node at ≤500 kbit/s, so a unit at the edge of its range may fail to transmit. **This build does not fix that.** Trimming HSI16 against the USB start-of-frame is the planned fix; it needs a bench measurement first.
 
-## BOOT0 option bytes: read before flashing
+## BOOT0 option bytes (`applocation_g431` only): read before flashing
 On its first start the firmware sets `nSWBOOT0 = 0` and `nBOOT0 = 1`, then resets once.
 
 What changes after that:
@@ -43,13 +50,15 @@ What changes after that:
 
 The firmware tries this at most once per power-up, so it can't get stuck in a reset loop if programming fails.
 
-To build without it, remove `CONFIG_BOOT0_FROM_OPTION_BYTES` from the `BOARD_applocation_g431` block in `include/config.h`.
+Flashing `applocation_g431_bootpin` afterwards does **not** undo it; only CubeProgrammer does.
+
+To get a build without it, use `applocation_g431_bootpin`.
 
 ## Build
 ```shell
 cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi-gcc.cmake
-make -C build applocation_g431_fw
-# result: build/applocation_g431_fw.bin
+make -C build applocation_g431_fw applocation_g431_bootpin_fw
+# results: build/applocation_g431_fw.bin, build/applocation_g431_bootpin_fw.bin
 ```
 
 ## Flash
@@ -67,5 +76,10 @@ make -C build applocation_g431_fw
 - Not tested on hardware yet.
 - No crystal, so the CAN clock tolerance is as described above.
 - No watchdog. Upstream candleLight has none either; it's planned.
-- A USB *reset* (as opposed to a suspend/resume) leaves the CAN channels as they were. After a resume that comes with a reset, the host has to reopen the channel.
+- USB suspend/resume:
+  - On suspend, CAN goes off the bus (as upstream). Frames in flight are dropped without an echo.
+  - On resume (same session), channels that were running restart with the same settings. The host isn't told; a bus-off state is cleared.
+  - A USB reset cancels this, and stops a channel that was only restarted by a resume. After a reset the host has to reopen the channel.
+- A USB reset on its own leaves running channels as they were (upstream behaviour).
 - The USB OUT endpoint is single-buffered on the G4. PR #176 reported errors with double buffering, and that hasn't been retested.
+- Other boards (F0/F4, bxCAN): the resume restart can hang the USB interrupt if the bus is stuck dominant, since bxCAN waits without a timeout to leave init mode. A normal host open has the same issue today.
