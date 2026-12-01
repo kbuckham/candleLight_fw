@@ -116,6 +116,7 @@ void can_disable(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel);
 void can_suspend(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel);
 void can_resume(struct can_channel *channel);
 void can_cancel_resume(struct can_channel *channel);
+void can_usb_reset(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel);
 void can_get_device_state(const struct can_channel *channel, struct gs_device_state *state);
 
 enum gs_can_state can_err_to_state(const uint16_t err);

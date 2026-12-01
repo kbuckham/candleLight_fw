@@ -77,7 +77,8 @@ typedef struct can_channel {
 #endif
 	/* channel state saved over a USB suspend, see can_suspend() */
 	struct {
-		bool pending;
+		bool pending;   /* restart at the next USB resume */
+		bool restarted; /* running only because of a resume */
 		uint32_t feature;
 		enum can_channel_flag flags;
 #ifdef CONFIG_CANFD

@@ -307,7 +307,7 @@ static uint8_t USBD_GS_CAN_DeInit(USBD_HandleTypeDef *pdev, uint8_t __maybe_unus
 
 	/* After a USB reset the host configures the channels again. */
 	for (unsigned int i = 0; i < ARRAY_SIZE(hcan->channels); i++) {
-		can_cancel_resume(&hcan->channels[i]);
+		can_usb_reset(hcan, &hcan->channels[i]);
 	}
 
 	USBD_LL_CloseEP(pdev, GSUSB_ENDPOINT_IN);
@@ -794,7 +794,7 @@ static uint8_t USBD_GS_CAN_DataOut(USBD_HandleTypeDef *pdev, uint8_t epnum) {
 	} else {
 		restore_irq(was_irq_enabled);
 
-#if defined(USB) || defined(USB_DRD_FS)
+#if USBD_GS_CAN_OUT_DOUBLE_BUFFERED
 		// Not all RX buffers are ready. We got enough in the
 		// pre-allocated reserve to ensure callbacks which are going
 		// to be called due to USB frames being received into double

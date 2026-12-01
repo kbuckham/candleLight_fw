@@ -244,13 +244,13 @@ void can_disable(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
  * Without this the host still thinks the channel is open, but nothing is
  * sent or received until it is closed and opened again.
  *
- * A USB reset or any mode request from the host cancels the pending resume:
- * the host will configure the channel itself.
+ * Any mode request from the host cancels the pending resume, and so does a
+ * USB reset (see can_usb_reset()): the host will configure the channel itself.
  */
 void can_suspend(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
 {
+	/* A second suspend without a resume in between keeps the saved state. */
 	if (!can_is_enabled(channel)) {
-		can_cancel_resume(channel);
 		return;
 	}
 
@@ -282,11 +282,28 @@ void can_resume(struct can_channel *channel)
 	channel->tdc = channel->resume.tdc;
 #endif
 	can_enable(channel, channel->resume.feature);
+	channel->resume.restarted = true;
+}
+
+/*
+ * A USB reset means the host will set the channels up again. Cancel a
+ * pending restart, and stop a channel that only runs because of a resume:
+ * a reset straight after a resume (e.g. the host rebooted while keeping
+ * USB power) must not leave the adapter on the bus with nobody using it.
+ */
+void can_usb_reset(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
+{
+	if (channel->resume.restarted) {
+		can_disable(hcan, channel);
+	} else {
+		can_cancel_resume(channel);
+	}
 }
 
 void can_cancel_resume(struct can_channel *channel)
 {
 	channel->resume.pending = false;
+	channel->resume.restarted = false;
 }
 
 void CAN_SendFrame(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
