@@ -46,6 +46,13 @@
  */
 void device_sysclock_config(void)
 {
+	/*
+	 * Start from the reset clock state (HSI16, PLL off). After "dfu-util
+	 * ...:leave" the ROM bootloader jumps here without a reset and may leave
+	 * the PLL running as SYSCLK, and then the PLL can't be reconfigured.
+	 */
+	HAL_RCC_DeInit();
+
 	__HAL_RCC_SYSCFG_CLK_ENABLE();
 	__HAL_RCC_PWR_CLK_ENABLE();
 
@@ -187,6 +194,9 @@ void device_boot0_from_option_bytes(void)
 	if (HAL_FLASH_Unlock() != HAL_OK) {
 		return;
 	}
+
+	/* A stale error flag makes HAL_FLASHEx_OBProgram() fail without writing. */
+	__HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_ALL_ERRORS);
 
 	if (HAL_FLASH_OB_Unlock() == HAL_OK) {
 		if (HAL_FLASHEx_OBProgram(&ob) == HAL_OK) {
