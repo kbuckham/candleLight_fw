@@ -345,6 +345,11 @@ void CAN_ReceiveFrame(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 {
 	struct gs_host_frame_object *frame_object;
 
+	if (can_drv_rx_overflow(channel)) {
+		channel->rx_overflow = true;
+		channel->rx_overflows++;
+	}
+
 	if (!can_is_rx_pending(channel)) {
 		return;
 	}
@@ -363,6 +368,12 @@ void CAN_ReceiveFrame(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 
 	frame->echo_id = GS_HOST_FRAME_ECHO_ID_RX; // not an echo frame
 	frame->reserved = 0;
+
+	// Tell the host that frames were lost before this one
+	if (channel->rx_overflow) {
+		frame->flags |= GS_CAN_FLAG_OVERFLOW;
+		channel->rx_overflow = false;
+	}
 
 	list_add_tail_locked(&frame_object->list, &hcan->list_to_host);
 

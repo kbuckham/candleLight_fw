@@ -75,6 +75,9 @@ typedef struct can_channel {
 #if (NUM_CAN_CHANNEL > 1)
 	uint8_t nr;
 #endif
+	/* RX FIFO overflowed; flag the next frame to the host */
+	bool rx_overflow;
+	uint32_t rx_overflows;
 	/* channel state saved over a USB suspend, see can_suspend() */
 	struct {
 		bool pending;   /* restart at the next USB resume */

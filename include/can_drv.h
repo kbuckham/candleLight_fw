@@ -49,3 +49,6 @@ void can_drv_get_device_state(const struct can_channel *channel, struct gs_devic
 void can_drv_handle_state_change(const struct can_channel *channel, struct gs_host_frame *frame);
 
 void can_drv_handle_bus_off_recovery(struct can_channel *channel);
+
+/* true (once) if the RX FIFO lost a frame since the last call */
+bool can_drv_rx_overflow(struct can_channel *channel);

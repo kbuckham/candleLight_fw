@@ -192,6 +192,19 @@ void can_drv_disable(struct can_channel *channel)
 	can->MCR |= CAN_MCR_INRQ;     // send can controller into initialization mode
 }
 
+bool can_drv_rx_overflow(struct can_channel *channel)
+{
+	CAN_TypeDef *can = channel->instance;
+
+	if (!(can->RF0R & CAN_RF0R_FOVR0)) {
+		return false;
+	}
+
+	can->RF0R = CAN_RF0R_FOVR0; /* write 1 to clear; 0 to the other bits is a no-op */
+
+	return true;
+}
+
 bool can_is_rx_pending(can_data_t *channel)
 {
 	CAN_TypeDef *can = channel->instance;

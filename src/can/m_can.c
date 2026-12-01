@@ -266,6 +266,19 @@ bool can_receive(struct can_channel *channel, struct gs_host_frame *rx_frame)
 	return true;
 }
 
+bool can_drv_rx_overflow(struct can_channel *channel)
+{
+	FDCAN_GlobalTypeDef *fdcan = channel->channel.Instance;
+
+	if (!(fdcan->IR & FDCAN_IR_RF0L)) {
+		return false;
+	}
+
+	fdcan->IR = FDCAN_IR_RF0L; /* write 1 to clear */
+
+	return true;
+}
+
 bool can_is_rx_pending(struct can_channel *channel)
 {
 	return (HAL_FDCAN_GetRxFifoFillLevel(&channel->channel, FDCAN_RX_FIFO0) >= 1);
