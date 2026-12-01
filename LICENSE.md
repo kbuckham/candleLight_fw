@@ -32,3 +32,16 @@ Distribution) license.
 Code from the STM32 USB library is licensed 
 under ST STMicroelectronics 
 [Ultimate Liberty license SLA0044] (www.st.com/SLA0044)
+
+## CMSIS
+
+The CMSIS core and STM32 device headers in `libs/STM32_HAL/include/cmsis` and
+`libs/STM32_HAL/src/cmsis` are licensed under the Apache License 2.0
+(see the SPDX identifiers in the files; the STM32G4 device files are covered by
+`libs/STM32_HAL/include/cmsis/device/LICENSE-cmsis_device_g4.md`).
+
+## STM32G4 HAL
+
+`libs/STM32_HAL/stm32g4xx-hal-driver` is STMicroelectronics' STM32G4 HAL
+driver v1.2.7 (github.com/STMicroelectronics/stm32g4xx_hal_driver), under the
+BSD 3-Clause license in `libs/STM32_HAL/stm32g4xx-hal-driver/LICENSE.md`.
