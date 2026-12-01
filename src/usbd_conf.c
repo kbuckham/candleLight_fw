@@ -147,6 +147,9 @@ USBD_StatusTypeDef USBD_LL_Init(USBD_HandleTypeDef *pdev)
 	hpcd_USB_FS.Init.vbus_sensing_enable = DISABLE;
 	hpcd_USB_FS.Init.bulk_doublebuffer_enable = ENABLE;
 	hpcd_USB_FS.Init.iso_singlebuffer_enable = DISABLE;
+#elif defined(STM32G4)
+	hpcd_USB_FS.Init.Sof_enable = DISABLE;
+	hpcd_USB_FS.Init.battery_charging_enable = DISABLE;
 #endif
 	HAL_PCD_Init(&hpcd_USB_FS);
 	/*
@@ -162,7 +165,16 @@ USBD_StatusTypeDef USBD_LL_Init(USBD_HandleTypeDef *pdev)
 	HAL_PCDEx_PMAConfig(pdev->pData, 0x00,				 PCD_SNG_BUF, 0x18);
 	HAL_PCDEx_PMAConfig(pdev->pData, 0x80,				 PCD_SNG_BUF, 0x58);
 	HAL_PCDEx_PMAConfig(pdev->pData, GSUSB_ENDPOINT_IN,	 PCD_SNG_BUF, 0x98);
+#if defined(STM32G4)
+	/*
+	 * PR #176 (the first G4 port) saw "usb xmit fail" (EPIPE) and corrupted
+	 * data with a double-buffered OUT endpoint on the G4, so use a single
+	 * buffer here until that is understood.
+	 */
+	HAL_PCDEx_PMAConfig(pdev->pData, GSUSB_ENDPOINT_OUT, PCD_SNG_BUF, 0xD8);
+#else
 	HAL_PCDEx_PMAConfig(pdev->pData, GSUSB_ENDPOINT_OUT, PCD_DBL_BUF, 0x00D80158);
+#endif
 #elif defined(USB_OTG_FS)
 	HAL_PCDEx_SetRxFiFo(pdev->pData, USB_RX_FIFO_SIZE); // shared RX FIFO
 	HAL_PCDEx_SetTxFiFo(pdev->pData, 0U, 64U / 4U);     // 0x80, 64 bytes (div by 4 for words)

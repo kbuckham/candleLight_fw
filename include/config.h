@@ -458,6 +458,41 @@ THE SOFTWARE.
 	#define TERM_Mode				 GPIO_MODE_OUTPUT_PP
 	#define TERM_Active_High		 1
 
+/*************** STM32G431 ***************/
+
+#elif defined(BOARD_applocation_g431)
+	/*
+	 * AppLocation build for STM32G431 boards wired like the Makerbase
+	 * MKS CANable V2.0, e.g. the MKS board itself and the LC Technology
+	 * LC_CANABLE_V2.1 (STM32G431C8, no crystal).
+	 */
+	#define USBD_PRODUCT_STRING_FS	 "AppLocation G431 gs_usb"
+	#define USBD_MANUFACTURER_STRING "AppLocation"
+	#define DFU_INTERFACE_STRING_FS	 "AppLocation G431 firmware upgrade interface"
+
+	#define TIM2_CLOCK_SPEED		 160000000
+
+	#define CAN_INTERFACE			 FDCAN1
+	#define CAN_CLOCK_SPEED			 80000000
+	#define NUM_CAN_CHANNEL			 1
+	#define CONFIG_CANFD			 1
+
+	/*
+	 * The board has no BOOT0 pin of its own: PB8 is both BOOT0 and FDCAN1_RX.
+	 * Make the chip ignore the pin, see device_g4.c.
+	 */
+	#define CONFIG_BOOT0_FROM_OPTION_BYTES 1
+
+	#define LEDRX_GPIO_Port			 GPIOA
+	#define LEDRX_Pin				 GPIO_PIN_0 /* "Work" LED */
+	#define LEDRX_Mode				 GPIO_MODE_OUTPUT_OD
+	#define LEDRX_Active_High		 0
+
+	#define LEDTX_GPIO_Port			 GPIOA
+	#define LEDTX_Pin				 GPIO_PIN_15 /* "STAT" LED */
+	#define LEDTX_Mode				 GPIO_MODE_OUTPUT_OD
+	#define LEDTX_Active_High		 0
+
 #else
 	#error please define BOARD
 #endif

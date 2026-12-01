@@ -54,6 +54,7 @@ int main(void)
 
 	HAL_Init();
 	device_sysclock_config();
+	device_boot0_from_option_bytes();
 
 	gpio_init();
 	timer_init();

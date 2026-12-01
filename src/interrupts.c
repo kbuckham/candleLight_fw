@@ -259,4 +259,47 @@ const pFunc InterruptVectorTable[48] = {
 	0,                    /* CEC                          */
 	// don't need to define any interrupts after this one
 };
+#elif defined(STM32G4)
+__attribute__((used, section(".vectors")))
+const pFunc InterruptVectorTable[37] = {
+	(pFunc)(&__StackTop), // initial stack pointer
+	Reset_Handler,        // reset handler
+	NMI_Handler,          // -14: NMI
+	HardFault_Handler,    // -13: HardFault
+	0,                    // -12: MemManage_Handler
+	0,                    // -11: BusFault_Handler
+	0,                    // -10: UsageFault_Handler
+	0,                    //
+	0,                    //
+	0,                    //
+	0,                    //
+	0,                    // -5: SVC_Handler
+	0,                    // -4: DebugMon_Handler
+	0,                    //
+	0,                    // -2: PendSV
+	SysTick_Handler,      // -1: SysTick
+// External Interrupts
+	0,                    /* int 0: WWDG */
+	0,                    /* int 1: PVD_PVM */
+	0,                    /* int 2: RTC_TAMP_LSECSS */
+	0,                    /* int 3: RTC_WKUP */
+	0,                    /* int 4: FLASH */
+	0,                    /* int 5: RCC */
+	0,                    /* int 6: EXTI0 */
+	0,                    /* int 7: EXTI1 */
+	0,                    /* int 8: EXTI2 */
+	0,                    /* int 9: EXTI3 */
+	0,                    /* int 10: EXTI4 */
+	0,                    /* int 11: DMA1_Channel1 */
+	0,                    /* int 12: DMA1_Channel2 */
+	0,                    /* int 13: DMA1_Channel3 */
+	0,                    /* int 14: DMA1_Channel4 */
+	0,                    /* int 15: DMA1_Channel5 */
+	0,                    /* int 16: DMA1_Channel6 */
+	0,                    /* int 17: reserved */
+	0,                    /* int 18: ADC1_2 */
+	0,                    /* int 19: USB_HP */
+	USB_Handler,          /* int 20: USB_LP */
+	// don't need to define any interrupts after this one
+};
 #endif

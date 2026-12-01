@@ -1,0 +1,201 @@
+/*
+ * The MIT License (MIT)
+ *
+ * Copyright (c) 2024 Phil Greenland
+ * Copyright (c) 2026 AppLocation
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ *
+ */
+
+/*
+ * STM32G4 device-specific code.
+ *
+ * Clock setup follows candleLight PR #176 (pgreenland/candleLight_fw,
+ * branch multichannel), which has been used on the MKS CANable V2.0.
+ */
+
+#include "config.h"
+#include "device.h"
+#include "hal_include.h"
+
+/*
+ * HSI16 -> PLL (M=1, N=20): VCO 320 MHz
+ *   R=/2 -> SYSCLK 160 MHz
+ *   Q=/4 -> FDCAN kernel clock 80 MHz (CAN_CLOCK_SPEED)
+ * HSI48 -> USB, trimmed against the host's USB start-of-frame by the CRS.
+ *
+ * These boards have no crystal, so the CAN clock is only as accurate as
+ * HSI16 (about +-1% over temperature, see the datasheet).
+ */
+void device_sysclock_config(void)
+{
+	__HAL_RCC_SYSCFG_CLK_ENABLE();
+	__HAL_RCC_PWR_CLK_ENABLE();
+
+	/* Range 1 boost mode is needed above 150 MHz. */
+	HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1_BOOST);
+
+	RCC_OscInitTypeDef RCC_OscInitStruct = {
+		.OscillatorType = RCC_OSCILLATORTYPE_HSI | RCC_OSCILLATORTYPE_HSI48,
+		.HSIState = RCC_HSI_ON,
+		.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT,
+		.HSI48State = RCC_HSI48_ON,
+		.PLL.PLLState = RCC_PLL_ON,
+		.PLL.PLLSource = RCC_PLLSOURCE_HSI,
+		.PLL.PLLM = RCC_PLLM_DIV1,
+		.PLL.PLLN = 20,
+		.PLL.PLLP = RCC_PLLP_DIV2,
+		.PLL.PLLQ = RCC_PLLQ_DIV4,
+		.PLL.PLLR = RCC_PLLR_DIV2,
+	};
+	HAL_RCC_OscConfig(&RCC_OscInitStruct);
+
+	RCC_ClkInitTypeDef RCC_ClkInitStruct = {
+		.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
+					 RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2,
+		.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK,
+		.AHBCLKDivider = RCC_SYSCLK_DIV1,
+		.APB1CLKDivider = RCC_HCLK_DIV1,
+		.APB2CLKDivider = RCC_HCLK_DIV1,
+	};
+	HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_4);
+
+	RCC_PeriphCLKInitTypeDef PeriphClkInit = {
+		.PeriphClockSelection = RCC_PERIPHCLK_USB | RCC_PERIPHCLK_FDCAN,
+		.UsbClockSelection = RCC_USBCLKSOURCE_HSI48,
+		.FdcanClockSelection = RCC_FDCANCLKSOURCE_PLL,
+	};
+	HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit);
+
+	/*
+	 * The main loop polls the FDCAN registers even while no channel is
+	 * started, so clock the peripheral from the start.
+	 */
+	__HAL_RCC_FDCAN_CLK_ENABLE();
+
+	/*
+	 * Keep HSI48 locked to the USB start-of-frame (exactly 1 kHz from the
+	 * host), as the F0 targets do. Without this, HSI48 drifts with
+	 * temperature.
+	 */
+	__HAL_RCC_CRS_CLK_ENABLE();
+	RCC_CRSInitTypeDef RCC_CRSInitStruct = {
+		.Prescaler = RCC_CRS_SYNC_DIV1,
+		.Source = RCC_CRS_SYNC_SOURCE_USB,
+		.Polarity = RCC_CRS_SYNC_POLARITY_RISING,
+		.ReloadValue = __HAL_RCC_CRS_RELOADVALUE_CALCULATE(48000000, 1000),
+		.ErrorLimitValue = RCC_CRS_ERRORLIMIT_DEFAULT,
+		.HSI48CalibrationValue = RCC_CRS_HSI48CALIBRATION_DEFAULT,
+	};
+	HAL_RCCEx_CRSConfig(&RCC_CRSInitStruct);
+
+	HAL_SYSTICK_Config(HAL_RCC_GetHCLKFreq() / 1000);
+
+	HAL_SYSTICK_CLKSourceConfig(SYSTICK_CLKSOURCE_HCLK);
+
+	/* SysTick_IRQn interrupt configuration */
+	HAL_NVIC_SetPriority(SysTick_IRQn, 0, 0);
+}
+
+/*
+ * Called by HAL_FDCAN_Init() the first time a channel is started.
+ *
+ * On the STM32G431 in LQFP48 with USB in use, FDCAN1 can only be on PB8 (RX)
+ * and PB9 (TX). Until then the pins stay in their reset (analog) state; the
+ * transceiver's TXD pull-up keeps the bus recessive.
+ */
+void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef *hfdcan)
+{
+	if (hfdcan->Instance != FDCAN1) {
+		return;
+	}
+
+	__HAL_RCC_FDCAN_CLK_ENABLE();
+	__HAL_RCC_GPIOB_CLK_ENABLE();
+
+	GPIO_InitTypeDef GPIO_InitStruct = {
+		.Pin = GPIO_PIN_8 | GPIO_PIN_9,
+		.Mode = GPIO_MODE_AF_PP,
+		.Pull = GPIO_NOPULL,
+		.Speed = GPIO_SPEED_FREQ_HIGH,
+		.Alternate = GPIO_AF9_FDCAN1,
+	};
+	HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+}
+
+#ifdef CONFIG_BOOT0_FROM_OPTION_BYTES
+/*
+ * On MKS-style boards PB8 is both BOOT0 and FDCAN1_RX, and the transceiver
+ * drives it high (recessive) whenever its I/O supply is on. The boards delay
+ * that supply with an RC circuit so a cold power-up boots normally, but a
+ * quick replug or a reset while powered finds BOOT0 high and starts the ROM
+ * bootloader instead of this firmware.
+ *
+ * Fix: tell the chip to ignore the pin (nSWBOOT0 = 0) and always boot from
+ * main flash (nBOOT0 = 1). This is done once; the option bytes then persist.
+ *
+ * Consequences:
+ * - Firmware updates still work: the DFU detach request jumps to the ROM
+ *   bootloader in software (see dfu.c), which does not use BOOT0.
+ * - The BOOT0 jumper/pads no longer start the bootloader. If an update is
+ *   interrupted and leaves no working firmware, recovery needs SWD
+ *   (e.g. an ST-Link), because the G4 has no "empty flash" boot check.
+ *
+ * To avoid a reset loop if programming does not stick, try at most once per
+ * power-up: after an option-byte reload the OBLRSTF reset flag is set, and
+ * we skip the attempt on that boot.
+ */
+void device_boot0_from_option_bytes(void)
+{
+	const uint32_t csr = RCC->CSR;
+	const uint32_t optr = FLASH->OPTR;
+
+	/* Clear the reset flags so the next boot sees only its own cause. */
+	__HAL_RCC_CLEAR_RESET_FLAGS();
+
+	if (!(optr & FLASH_OPTR_nSWBOOT0) && (optr & FLASH_OPTR_nBOOT0)) {
+		return; /* already set */
+	}
+
+	if (csr & RCC_CSR_OBLRSTF) {
+		return; /* tried already this power-up */
+	}
+
+	FLASH_OBProgramInitTypeDef ob = {
+		.OptionType = OPTIONBYTE_USER,
+		.USERType = OB_USER_nSWBOOT0 | OB_USER_nBOOT0,
+		.USERConfig = OB_BOOT0_FROM_OB | OB_nBOOT0_SET,
+	};
+
+	if (HAL_FLASH_Unlock() != HAL_OK) {
+		return;
+	}
+
+	if (HAL_FLASH_OB_Unlock() == HAL_OK) {
+		if (HAL_FLASHEx_OBProgram(&ob) == HAL_OK) {
+			/* Reloads the option bytes and resets the chip. */
+			HAL_FLASH_OB_Launch();
+		}
+		HAL_FLASH_OB_Lock();
+	}
+
+	HAL_FLASH_Lock();
+}
+#endif
