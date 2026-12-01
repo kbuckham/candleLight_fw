@@ -56,10 +56,17 @@ extern USBD_ClassTypeDef USBD_GS_CAN;
 #define GS_HOST_FRAME_SIZE struct_size((struct gs_host_frame *)NULL, classic_can_ts, 1)
 #endif
 
+// Is the OUT endpoint double-buffered? Not on the G4, see usbd_conf.c.
+#if (defined(USB) || defined(USB_DRD_FS)) && !defined(STM32G4)
+#define USBD_GS_CAN_OUT_DOUBLE_BUFFERED 1
+#else
+#define USBD_GS_CAN_OUT_DOUBLE_BUFFERED 0
+#endif
+
 // When using double buffer for RX, this needs to be at least 2 to
 // ensure there is always an RX buffer ready to receive the
 // RX frames.
-#if defined(USB) || defined(USB_DRD_FS)
+#if USBD_GS_CAN_OUT_DOUBLE_BUFFERED
 #define USBD_GS_CAN_RX_BUFFER_COUNT 2
 #else
 #define USBD_GS_CAN_RX_BUFFER_COUNT 1

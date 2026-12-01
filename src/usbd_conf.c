@@ -165,7 +165,7 @@ USBD_StatusTypeDef USBD_LL_Init(USBD_HandleTypeDef *pdev)
 	HAL_PCDEx_PMAConfig(pdev->pData, 0x00,				 PCD_SNG_BUF, 0x18);
 	HAL_PCDEx_PMAConfig(pdev->pData, 0x80,				 PCD_SNG_BUF, 0x58);
 	HAL_PCDEx_PMAConfig(pdev->pData, GSUSB_ENDPOINT_IN,	 PCD_SNG_BUF, 0x98);
-#if defined(STM32G4)
+#if !USBD_GS_CAN_OUT_DOUBLE_BUFFERED
 	/*
 	 * PR #176 (the first G4 port) saw "usb xmit fail" (EPIPE) and corrupted
 	 * data with a double-buffered OUT endpoint on the G4, so use a single
