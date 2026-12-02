@@ -271,6 +271,8 @@ void can_suspend(USBD_GS_CAN_HandleTypeDef __maybe_unused *hcan, struct can_chan
 
 	channel->resume.feature = channel->feature;
 	channel->resume.flags = channel->flags;
+	channel->resume.state = channel->state;
+	channel->resume.report_owed = channel->report_owed;
 #ifdef CONFIG_CANFD
 	channel->resume.tdc = channel->tdc;
 #endif
@@ -300,6 +302,14 @@ void can_resume(struct can_channel *channel)
 	channel->tdc = channel->resume.tdc;
 #endif
 	can_enable(channel, channel->resume.feature);
+
+	/*
+	 * Carry on from what the host has been told: status frames still owed
+	 * are sent, and a channel the host knows as bus-off reports "restarted"
+	 * once the controller is seen out of bus-off.
+	 */
+	channel->state = channel->resume.state;
+	channel->report_owed = channel->resume.report_owed;
 }
 #else
 /* Upstream behaviour: stop the channel on suspend, nothing on resume. */

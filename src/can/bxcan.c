@@ -398,13 +398,13 @@ void can_drv_handle_state_change(const struct can_channel *channel, struct gs_ho
 }
 
 /*
- * Without ABOM the bxCAN stays in bus-off until restarted, then runs the
- * recovery sequence with BOFF still set; ESR can't tell the two apart, so
- * go by whether it was restarted since it went bus-off.
+ * Without ABOM the bxCAN stays in bus-off until restarted. The restart here
+ * (can_drv_enable()) resets the whole peripheral, which clears BOFF and the
+ * error counters at once, so BOFF set always means halted.
  */
 bool can_drv_bus_off_halted(const struct can_channel *channel)
 {
-	return (channel->reg_status.esr & CAN_ESR_BOFF) && !channel->bus_off_recovering;
+	return channel->reg_status.esr & CAN_ESR_BOFF;
 }
 
 void can_drv_handle_bus_off_recovery(struct can_channel *channel)

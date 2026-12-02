@@ -104,6 +104,9 @@ typedef struct can_channel {
 #ifdef CONFIG_CANFD
 		struct gs_device_tdc tdc;
 #endif
+		/* what the host was told, or is owed */
+		enum gs_can_state state;
+		uint8_t report_owed;
 	} resume;
 } can_data_t;
 

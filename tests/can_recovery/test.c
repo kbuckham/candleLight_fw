@@ -1,12 +1,15 @@
 /*
  * Host test of the bus-off handling in src/can_common.c (the real file,
  * compiled against tests/can_recovery/mock). The CAN driver is replaced by
- * a model of the M_CAN behaviour the firmware relies on:
+ * a model of the controller behaviour the firmware relies on. M_CAN:
  *
  * - On bus-off the controller sets INIT and stops (halted).
  * - Once INIT is cleared (start, or a restart from bus-off) it runs the
  *   recovery sequence itself, with BO still set, for `recovery_ms`
  *   (-1: forever, bus held dominant), then leaves bus-off.
+ *
+ * bxCAN (bxcan_model): bus-off halts it; the driver's restart resets the
+ * whole peripheral, which clears bus-off at once.
  *
  * Each case drives CAN_HandleError() once per simulated millisecond, as the
  * main loop would, and checks the restarts issued and the status frames
@@ -71,6 +74,8 @@ static struct {
 	void (*on_read)(void);	/* "USB interrupt" right after a status read */
 } hw;
 
+static bool bxcan_model;
+
 static void hw_reset(int recovery_ms)
 {
 	memset(&hw, 0, sizeof(hw));
@@ -89,8 +94,12 @@ static void hw_bus_off(void)
 static void hw_clear_init(void)
 {
 	hw.init = false;
-	if (hw.bo)
+	if (hw.bo && bxcan_model) {
+		hw.bo = false;	/* peripheral reset */
+		hw.err = GS_CAN_STATE_ERROR_ACTIVE;
+	} else if (hw.bo) {
 		hw.recovery_left = hw.recovery_ms;
+	}
 }
 
 static void hw_step(void)
@@ -135,8 +144,11 @@ enum gs_can_state can_drv_get_state(const struct can_channel *channel)
 	return GS_CAN_STATE_ERROR_ACTIVE;
 }
 
+/* as src/can/m_can.c and src/can/bxcan.c */
 bool can_drv_bus_off_halted(const struct can_channel *channel)
 {
+	if (bxcan_model)
+		return channel->reg_status.psr & PSR_BO;
 	return (channel->reg_status.psr & PSR_BO) && (channel->reg_status.cccr & CCCR_INIT);
 }
 
@@ -240,6 +252,7 @@ static void release_pool(void)
 
 static void setup(int recovery_ms, uint32_t feature)
 {
+	bxcan_model = false;
 	memset(&hcan, 0, sizeof(hcan));
 	INIT_LIST_HEAD(&hcan.list_frame_pool);
 	INIT_LIST_HEAD(&hcan.list_to_host);
@@ -346,13 +359,19 @@ int main(void)
 	check("bus-off ends before the delay: restart cancelled", 0, 0, "BRS",
 		  GS_CAN_STATE_ERROR_ACTIVE);
 
-	/* recovered and went bus-off again between two reads */
+	/*
+	 * Recovered and went bus-off again while no status was read (RX
+	 * pending, frames free: CAN_HandleError() leaves the status alone).
+	 */
 	setup(20, 0);
 	run_ms(5);
 	hw_bus_off();
 	run_ms(102);
 	check("bus-off again unseen: first restart issued", 1, 0, "B", GS_CAN_STATE_BUS_OFF);
-	hw_bus_off();		/* halted again before a read saw it recover */
+	rx_pending = true;
+	run_ms(25);		/* recovers unseen */
+	hw_bus_off();		/* and halts again */
+	rx_pending = false;
 	run_ms(99);
 	check("bus-off again unseen: rescheduled, not yet restarted", 1, 0, "B", GS_CAN_STATE_BUS_OFF);
 	run_ms(30);
@@ -433,6 +452,69 @@ int main(void)
 		printf("FAIL RX lost to the restart not flagged\n");
 		failures++;
 	}
+
+	/* owed reports survive a USB suspend */
+	setup(3, 0);
+	run_ms(5);
+	hold_pool();
+	hw_bus_off();
+	run_ms(200);		/* restarted and recovered; B R S owed */
+	usb_suspend();
+	run_ms(50);
+	can_resume(ch);
+	release_pool();
+	run_ms(10);
+	check("owed B R S kept over suspend/resume", 1, 0, "BRS", GS_CAN_STATE_ERROR_ACTIVE);
+
+	/* host saw bus-off; recovers while suspended (restart on resume) */
+	setup(3, 0);
+	run_ms(5);
+	hw_bus_off();
+	run_ms(20);		/* B sent, restart not yet due */
+	usb_suspend();
+	run_ms(50);
+	can_resume(ch);
+	run_ms(20);
+	check("bus-off told, resumed: R S, no extra restart", 0, 0, "BRS",
+		  GS_CAN_STATE_ERROR_ACTIVE);
+
+	/* bxCAN: restart clears bus-off at once */
+	setup(0, 0);
+	bxcan_model = true;
+	run_ms(5);
+	hw_bus_off();
+	run_ms(110);
+	check("bxCAN: one restart, B R S", 1, 0, "BRS", GS_CAN_STATE_ERROR_ACTIVE);
+
+	/* bxCAN: bus-off again while no status was read */
+	setup(0, 0);
+	bxcan_model = true;
+	run_ms(5);
+	hw_bus_off();
+	rx_pending = true;
+	run_ms(110);		/* nothing read, nothing restarted */
+	rx_pending = false;
+	run_ms(1);
+	check("bxCAN: bus-off seen late", 0, 0, "B", GS_CAN_STATE_BUS_OFF);
+	run_ms(101);		/* restarted; recovered at once */
+	rx_pending = true;
+	hw_bus_off();		/* again, unseen */
+	run_ms(5);
+	rx_pending = false;
+	run_ms(200);
+	check("bxCAN: second bus-off rescheduled and restarted", 2, 0, "BRS",
+		  GS_CAN_STATE_ERROR_ACTIVE);
+
+	/* bxCAN, host-managed: the host's request is honoured */
+	setup(0, GS_CAN_FEATURE_BUS_OFF_RECOVERY);
+	bxcan_model = true;
+	run_ms(5);
+	hw_bus_off();
+	run_ms(50);
+	if (can_check_bus_off_recovery_ok(ch))
+		can_schedule_bus_off_recovery(ch, 0);
+	run_ms(5);
+	check("bxCAN host-managed: restart on request", 1, 0, "BRS", GS_CAN_STATE_ERROR_ACTIVE);
 
 	if (failures) {
 		printf("%d case(s) failed\n", failures);

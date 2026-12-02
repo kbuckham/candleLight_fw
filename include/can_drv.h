@@ -51,8 +51,8 @@ void can_drv_handle_state_change(const struct can_channel *channel, struct gs_ho
 /*
  * True if the controller is in bus-off and stays there until restarted
  * (from the last can_drv_read_reg_status()). False while it is working
- * through the bus-off recovery sequence (128 x 11 recessive bits) itself:
- * a restart then would only start that over.
+ * through the bus-off recovery sequence itself (M_CAN: 129 x 11 recessive
+ * bits after a restart): a restart then would only start that over.
  */
 bool can_drv_bus_off_halted(const struct can_channel *channel);
 /* Restart a halted controller; returns without waiting for the recovery. */
