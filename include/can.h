@@ -52,8 +52,9 @@ enum can_channel_flag {
 #define CAN_CHANNEL_BUS_OFF_RESTART_DISABLED 0
 
 /* status frames owed to the host, see can_data_t.report_owed */
-#define CAN_REPORT_STATE	 BIT(0)
+#define CAN_REPORT_STATE	 BIT(0)  /* a change to a state other than bus-off */
 #define CAN_REPORT_RESTARTED BIT(1)
+#define CAN_REPORT_BUS_OFF	 BIT(2)
 
 typedef struct can_channel {
 #if defined (CONFIG_BXCAN)

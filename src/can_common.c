@@ -213,6 +213,7 @@ void can_enable(struct can_channel *channel, const uint32_t feature)
 
 	channel->run++;
 	channel->report_owed = 0;
+	channel->bus_off_restart = CAN_CHANNEL_BUS_OFF_RESTART_DISABLED;
 	channel->feature = feature;
 	channel->state = GS_CAN_STATE_ERROR_ACTIVE;
 	can_calc_tdco(channel);
@@ -389,7 +390,7 @@ void CAN_ReceiveFrame(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 		return;
 	}
 
-	const uint32_t session = channel->session;
+	const uint32_t session = READ_ONCE(channel->session);
 
 	frame_object = gs_host_frame_object_get_locked(hcan);
 	if (!frame_object) {
@@ -523,7 +524,9 @@ void can_lec_error_to_frame(struct gs_host_frame *frame, const uint8_t lec)
  *
  * A state change or a recovery owes the host a status frame. If the frame
  * pool is empty it stays owed (channel->report_owed) and is sent once a
- * frame is free; the recovery itself doesn't wait for it.
+ * frame is free; the recovery itself doesn't wait for it. Owed frames go out
+ * in the order the events happen: bus-off, restarted, then the state at that
+ * time (a bus-off supersedes an unsent earlier state change).
  */
 
 /*
@@ -587,9 +590,9 @@ void can_schedule_bus_off_recovery(struct can_channel *channel, const uint32_t d
 		channel->bus_off_restart++;
 }
 
-/* Report the current state (owed since it changed). */
-static void can_report_state(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel,
-							 uint32_t session, uint32_t run)
+/* Send the owed status frame `owed` (one CAN_REPORT_* bit), if a frame is free. */
+static void can_report(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel,
+					   uint32_t session, uint32_t run, uint8_t owed)
 {
 	struct gs_host_frame_object *frame_object = gs_host_frame_object_get_locked(hcan);
 	if (!frame_object)
@@ -598,31 +601,18 @@ static void can_report_state(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel
 	struct gs_host_frame *frame = &frame_object->frame;
 	can_prepare_error_frame(channel, frame);
 
-	if (channel->state == GS_CAN_STATE_BUS_OFF) {
+	if (owed == CAN_REPORT_BUS_OFF) {
 		frame->can_id |= CAN_ERR_BUSOFF;
+	} else if (owed == CAN_REPORT_RESTARTED) {
+		frame->can_id |= CAN_ERR_RESTARTED;
 	} else {
+		/* the state now; never bus-off (that clears CAN_REPORT_STATE) */
 		frame->can_id |= CAN_ERR_CRTL | CAN_ERR_CNT;
 		can_drv_handle_state_change(channel, frame);
 		can_drv_handle_bus_error(channel, frame);
 	}
 
-	can_queue_status_frame(hcan, channel, frame_object, session, run, CAN_REPORT_STATE);
-}
-
-/* Report a bus-off recovery (owed since it happened). */
-static void can_report_restarted(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel,
-								 uint32_t session, uint32_t run)
-{
-	struct gs_host_frame_object *frame_object = gs_host_frame_object_get_locked(hcan);
-	if (!frame_object)
-		return; /* still owed */
-
-	struct gs_host_frame *frame = &frame_object->frame;
-	can_prepare_error_frame(channel, frame);
-
-	frame->can_id |= CAN_ERR_RESTARTED;
-
-	can_queue_status_frame(hcan, channel, frame_object, session, run, CAN_REPORT_RESTARTED);
+	can_queue_status_frame(hcan, channel, frame_object, session, run, owed);
 }
 
 /*
@@ -641,12 +631,17 @@ static void can_update_state(struct can_channel *channel, uint32_t run)
 	bool was_irq_enabled = disable_irq();
 	if (channel->run == run && can_is_enabled(channel) && channel->state != new_state) {
 		channel->state = new_state;
-		channel->report_owed |= CAN_REPORT_STATE;
 
-		/* host is not taking care of CAN bus off recovery */
-		if (new_state == GS_CAN_STATE_BUS_OFF &&
-			!(channel->feature & GS_CAN_FEATURE_BUS_OFF_RECOVERY))
-			can_schedule_bus_off_recovery(channel, CAN_BUS_OFF_RESTART_DELAY_MS);
+		if (new_state == GS_CAN_STATE_BUS_OFF) {
+			channel->report_owed &= (uint8_t)~CAN_REPORT_STATE;
+			channel->report_owed |= CAN_REPORT_BUS_OFF;
+
+			/* host is not taking care of CAN bus off recovery */
+			if (!(channel->feature & GS_CAN_FEATURE_BUS_OFF_RECOVERY))
+				can_schedule_bus_off_recovery(channel, CAN_BUS_OFF_RESTART_DELAY_MS);
+		} else {
+			channel->report_owed |= CAN_REPORT_STATE;
+		}
 	}
 	restore_irq(was_irq_enabled);
 }
@@ -685,20 +680,34 @@ static void can_bus_off_recover(struct can_channel *channel, uint32_t run)
 void CAN_HandleError(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 {
 	/* before any check, so a stop or pause by the USB interrupt after it is caught */
-	const uint32_t session = channel->session;
-	const uint32_t run = channel->run;
+	const uint32_t session = READ_ONCE(channel->session);
+	const uint32_t run = READ_ONCE(channel->run);
 
-	if (can_is_rx_pending(channel)) {
+	/*
+	 * Received frames first (see above). But with the frame pool empty
+	 * (the host isn't reading) they stay pending, and a bus-off must still
+	 * be noticed and recovered: then update the state and recover, and
+	 * only hold back the status frames (there's no frame for them anyway).
+	 * Reading the status consumes the last error code (M_CAN), so it is
+	 * not read while received frames can still go out first.
+	 */
+	const bool rx_pending = can_is_rx_pending(channel);
+
+	if (rx_pending && !list_empty_careful(&hcan->list_frame_pool)) {
 		return;
 	}
 
 	can_drv_read_reg_status(channel);
 	can_update_state(channel, run);
 
-	if (channel->report_owed & CAN_REPORT_RESTARTED) {
-		can_report_restarted(hcan, channel, session, run);
+	if (rx_pending) {
+		/* no reports until the received frames are out */
+	} else if (channel->report_owed & CAN_REPORT_BUS_OFF) {
+		can_report(hcan, channel, session, run, CAN_REPORT_BUS_OFF);
+	} else if (channel->report_owed & CAN_REPORT_RESTARTED) {
+		can_report(hcan, channel, session, run, CAN_REPORT_RESTARTED);
 	} else if (channel->report_owed & CAN_REPORT_STATE) {
-		can_report_state(hcan, channel, session, run);
+		can_report(hcan, channel, session, run, CAN_REPORT_STATE);
 	} else if (can_bus_error_pending(channel)) {
 		can_handle_bus_error(hcan, channel, session, run);
 	}
