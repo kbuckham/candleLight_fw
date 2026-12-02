@@ -142,10 +142,13 @@ static void hsi_trim_write(uint8_t trim)
 	__HAL_RCC_HSI_CALIBRATIONVALUE_ADJUST((uint32_t)trim);
 }
 
-/* HSICAL reads `expected` (allowing a few reads for it to update) */
+/*
+ * HSICAL reads `expected`. RM0440 doesn't say how soon HSICAL follows a
+ * HSITRIM write; allow 1000 reads (several us, many HSI16 cycles).
+ */
 static bool hsi_cal_is(uint8_t expected)
 {
-	for (unsigned int i = 0; i < 64; i++) {
+	for (unsigned int i = 0; i < 1000; i++) {
 		if (hsi_cal_read() == expected) {
 			return true;
 		}

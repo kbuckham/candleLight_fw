@@ -46,8 +46,14 @@ run() {
 	initial=$(echo "$res" | sed -n 's/.* initial=\([0-9]*\) .*/\1/p')
 	over=$(echo "$res" | sed -n 's/.* over=\([0-9]*\)ms .*/\1/p')
 	stale=$(echo "$res" | sed -n 's/.* stalelock=\([0-9]*\).*/\1/p')
+	adj=$(echo "$res" | sed -n 's/.* adj=\([0-9]*\) .*/\1/p')
+	bnd=$(echo "$res" | sed -n 's/.* bnd=\([0-9]*\) .*/\1/p')
+	# after 3 steps the step size must have been measured (no "~")
+	learned=1
+	if [ "$adj" -ge 3 ] && echo "$res" | grep -q 'step=[0-9]*~'; then learned=0; fi
 	if [ "$worst" -le $((best + limit)) ] && [ "$peak" -le $((initial + peak_allow)) ] &&
-	   [ "$over" -le "$OVER_MAX_MS" ] && [ "$stale" -eq 0 ]; then
+	   [ "$over" -le "$OVER_MAX_MS" ] && [ "$stale" -eq 0 ] && [ "$learned" -eq 1 ] &&
+	   [ "$bnd" -ge "${MIN_BND:-0}" ]; then
 		verdict=ok
 	else
 		verdict=FAIL; fail=1
@@ -112,10 +118,14 @@ run "long SOF gaps: 12 s every 20 s"       1800  $INV   9000  -3000  20 0.001 20
 # calibration code boundaries (multiples of 64), HSICAL readback working:
 # the crossing is predicted, so the error never gets worse than at the start
 run "boundary just above: cal 66, slow"    1800     0 -12000   3000  20 0.001 60 18 0 0 0 0 100 0 0 66 60000 1
-run "boundary just below: cal 61, fast"    1800  $INV  12000  -3000  20 0.001 60 19 0 0 0 0 100 0 0 61 60000 1
+# (MIN_BND=1: the diagnostics must show the boundary was hit)
+MIN_BND=1 run "boundary just below: cal 61, fast"    1800  $INV  12000  -3000  20 0.001 60 19 0 0 0 0 100 0 0 61 60000 1
 run "start on a boundary: cal 128, slow"   1800     0  -9000   3000  20 0.001 60 20 0 0 0 0 100 0 0 128 80000 1
-run "start on a boundary: cal 128, fast"   1800     0   9000   3000  20 0.001 60 21 0 0 0 0 100 0 0 128 40000 1
-run "review case, readback: cal 62"        1800  $INV   9000  -3000  20 0.001 90 24 0 0 0 0 100 0 0 62 80000 1
+MIN_BND=1 run "start on a boundary: cal 128, fast"   1800     0   9000   3000  20 0.001 60 21 0 0 0 0 100 0 0 128 40000 1
+MIN_BND=1 run "review case, readback: cal 62"        1800  $INV   9000  -3000  20 0.001 90 24 0 0 0 0 100 0 0 62 80000 1
+# third review's fixture (cal 65, 8.3% jump two steps down; 1.1 s of SOFs,
+# then 300 ms gaps every 700 ms), readback working
+MIN_BND=1 run "3rd review fixture, readback"         1800     0   9000   3000  20 0.001 60 30 0 0 0 0 100 700 300 65 83000 1 1100
 # HSICAL readback not following the trim (worst case, not expected on
 # silicon): the first step is undone at once and adjusting stops
 run_hold "no readback: cal 66, slow"                  -12000   3000  20 0.001 90 22 0 0 0 0 100 0 0 66 60000 0
@@ -123,8 +133,8 @@ run_hold "no readback: cal 61, fast"                   12000  -3000  20 0.001 90
 run_hold "no readback: review case, cal 62"             9000  -3000  20 0.001 90 24 0 0 0 0 100 0 0 62 80000 0
 run_hold "no readback: far from a boundary"             9000   3000  20 0.001 60 28 0 0 0 0 100 0 0 100 60000 0
 run_hold "no readback: 12 s gaps"                      -9000   3000  20 0.001 200 27 0 0 0 0 100 13000 12000 62 80000 0
-# third review: 1.1 s of SOFs, then 400 ms on / 300 ms off, frozen readback
-run_hold "no readback: 1.1 s, then 400/300 ms gaps"     9000  -3000  20 0.001 60 29 0 0 0 0 100 700 300 62 80000 0 1100
+# third review's fixture exactly (see above), frozen readback
+run_hold "no readback: 3rd review fixture"              9000   3000  20 0.001 60 29 0 0 0 0 100 700 300 65 83000 0 1100
 # stale lock after gaps (review #12): 800 ms on, 300 ms off, 100 ppm/s drift
 run "gaps + 100 ppm/s drift"               2200   300   9000   3000  20 0.001 90 25 100 0 0 0 100 1100 300
 run "everything at once"                   1800  $INV  -9000  -3000 100 0.005 120 14 10 500 2000 200 1000

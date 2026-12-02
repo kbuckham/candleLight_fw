@@ -910,6 +910,9 @@ uint8_t *USBD_GS_CAN_GetStrDesc(USBD_HandleTypeDef *pdev, uint8_t index, uint16_
 		case DIAG_STR_INDEX: {
 			char buf[DIAG_STR_MAX + 1];
 
+			BUILD_BUG_ON(2 + 2 * DIAG_STR_MAX > sizeof(USBD_DescBuf) ||
+						 2 + 2 * DIAG_STR_MAX > 255);
+
 			diag_format(buf, sizeof(buf), pdev->pClassData);
 			USBD_GetString((uint8_t *)buf, USBD_DescBuf, length);
 			return USBD_DescBuf;
