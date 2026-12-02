@@ -95,6 +95,10 @@ make -C build applocation_g431_fw
 Options (add to the `cmake` line):
 - `-DAPPLOCATION_HSI_TRIM=OFF`: factory HSI16 trim, for a baseline.
 - `-DAPPLOCATION_BENCH_80MHZ=ON`: **bench only.** SYSCLK 80 MHz and no trim, for sweeping `HSITRIM` by hand. Across a calibration boundary HSI16 can run 4–8% fast, which at the normal 160 MHz would take the core past its 170 MHz rating. CAN bit rates are unchanged (FDCAN still runs at 80 MHz); CAN timestamps are unaffected.
+- `-DAPPLOCATION_BENCH_OB=error|noreload|mark`: **bench only**, option-byte fault injection for the board tests (`src/device/device_g4.c`):
+  - `error`: programming fails after `OPTR` was written; nothing is stored.
+  - `noreload`: the option bytes are stored, but the reload is skipped, so that boot runs on the old values.
+  - `mark`: normal, but the Work LED turns on just before programming starts, as a scope trigger for the power-cut test.
 
 ## Flash
 1. **Back up first,** with the board in the ROM bootloader (BOOT0 jumper/pads fitted while plugging in). This only works if readout protection is off:

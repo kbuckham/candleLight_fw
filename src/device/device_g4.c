@@ -250,6 +250,43 @@ bool device_reset_is_safe(void)
  *   store those fallbacks. Leave the chip alone for SWD recovery.
  * - RDP other than level 0: someone protected the part on purpose.
  */
+/*
+ * Bench-only fault injection (cmake -DAPPLOCATION_BENCH_OB=...), to test
+ * the failure paths on a board. Never in a release build.
+ * - error:    programming fails after OPTR was written, as the HAL leaves
+ *             it when its final wait reports an error. Nothing is stored.
+ * - noreload: programming succeeds (the option bytes ARE stored) but the
+ *             reload is skipped, so this boot runs on the old values.
+ * - mark:     normal, but the Work LED (PA0) turns on right before
+ *             programming starts and stays on until the reload resets the
+ *             chip: a scope trigger for the power-cut test.
+ */
+#if defined(APPLOCATION_BENCH_OB_ERROR)
+static HAL_StatusTypeDef ob_program(FLASH_OBProgramInitTypeDef __maybe_unused *ob)
+{
+	MODIFY_REG(FLASH->OPTR, FLASH_OPTR_nSWBOOT0 | FLASH_OPTR_nBOOT0,
+			   OB_BOOT0_FROM_OB | OB_nBOOT0_SET);
+	return HAL_ERROR;
+}
+#elif defined(APPLOCATION_BENCH_OB_MARK)
+static HAL_StatusTypeDef ob_program(FLASH_OBProgramInitTypeDef *ob)
+{
+	__HAL_RCC_GPIOA_CLK_ENABLE();
+	GPIO_InitTypeDef gpio = {
+		.Pin = LEDRX_Pin,
+		.Mode = GPIO_MODE_OUTPUT_PP,
+		.Pull = GPIO_NOPULL,
+		.Speed = GPIO_SPEED_FREQ_LOW,
+	};
+	HAL_GPIO_WritePin(LEDRX_GPIO_Port, LEDRX_Pin, GPIO_PIN_RESET); /* LED on */
+	HAL_GPIO_Init(LEDRX_GPIO_Port, &gpio);
+
+	return HAL_FLASHEx_OBProgram(ob);
+}
+#else
+#define ob_program HAL_FLASHEx_OBProgram
+#endif
+
 void device_boot0_from_option_bytes(void)
 {
 	const uint32_t optr = boot_optr;
@@ -287,9 +324,11 @@ void device_boot0_from_option_bytes(void)
 	__HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_ALL_ERRORS & ~FLASH_FLAG_OPTVERR);
 
 	if (HAL_FLASH_OB_Unlock() == HAL_OK) {
-		if (HAL_FLASHEx_OBProgram(&ob) == HAL_OK) {
+		if (ob_program(&ob) == HAL_OK) {
+#ifndef APPLOCATION_BENCH_OB_NORELOAD
 			/* Reloads the option bytes and resets the chip. */
 			HAL_FLASH_OB_Launch();
+#endif
 		}
 		/*
 		 * Still here: programming failed (or the reload didn't happen).
