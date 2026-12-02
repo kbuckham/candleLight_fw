@@ -291,6 +291,15 @@ void device_boot0_from_option_bytes(void)
 			/* Reloads the option bytes and resets the chip. */
 			HAL_FLASH_OB_Launch();
 		}
+		/*
+		 * Still here: programming failed (or the reload didn't happen).
+		 * The HAL wrote the wanted values into OPTR before it failed; put
+		 * the loaded ones back, so OPTR doesn't claim a boot setting that
+		 * isn't in effect. A system reset doesn't reload OPTR, so the
+		 * next boot's boot_optr would read it. This only writes the
+		 * register; the flash option bytes are not touched.
+		 */
+		FLASH->OPTR = optr;
 		HAL_FLASH_OB_Lock();
 	}
 
