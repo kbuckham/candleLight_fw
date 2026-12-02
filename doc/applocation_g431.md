@@ -1,12 +1,13 @@
 # AppLocation G431 build (`applocation_g431`)
 
-candleLight firmware for STM32G431 USB-CAN FD adapters wired like the Makerbase MKS CANable V2.0. Two boards are known to match:
+candleLight firmware for STM32G431 USB-CAN FD adapters wired like the Makerbase MKS CANable V2.0. These boards are known to match:
 - Makerbase MKS CANable V2.0
+- Makerbase MKS CANable V2.0 Pro. Makerbase publishes no schematic for it; the match is taken from Elmue's CANable 2.5 "Multiboard" firmware, which runs on it with the same pins (FDCAN1 on PB8/PB9, no crystal, LEDs on PA0/PA15).
 - LC Technology LC_CANABLE_V2.1 (also sold under other brand names)
 
 This is an AppLocation build. It is not made or supported by Makerbase, LC Technology or the CANable project. Those names only say which hardware it runs on.
 
-**Status:** builds; **not yet tested on hardware.**
+**Status:** pre-release `v0.1.0-rc1` flashed on an LC_CANABLE_V2.1 and an MKS CANable V2.0 Pro (2026-12-02). On both it enumerates as "AppLocation G431 gs_usb", binds Linux `gs_usb`, and sets the option bytes at first start. **CAN traffic, recovery and Windows are not yet tested.**
 
 One build, `applocation_g431_fw.bin`. At first start it sets the option bytes so that PB8 (BOOT0, shared with CAN RX) no longer selects the ROM bootloader; see "BOOT0 option bytes" below. After that every reset boots this firmware, so a watchdog or fault reset brings the adapter back by itself.
 
@@ -120,6 +121,8 @@ Only the release build is called `applocation_g431_fw.bin`. With any option abov
    ```
 3. Remove the BOOT0 jumper. Plug in again. The device should appear as "AppLocation G431 gs_usb".
 
+**A board running other candleLight firmware with a DFU interface** (e.g. Elmue's CANable 2.5) needs no jumper: `dfu-util -d 1d50:606f -e` puts it in the ROM bootloader, then back up and flash as above. If several adapters are plugged in, pick one with `-p <usb path>` or `-S <serial>` (`dfu-util -l` lists them).
+
 **Updating a board that already runs this firmware:** the BOOT0 jumper no longer works (see above). Detach to the ROM bootloader over USB instead, then flash as in step 2:
 ```shell
 dfu-util -d 1d50:606f -e
@@ -127,7 +130,7 @@ dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D applocation_g431_fw.bin
 ```
 
 ## Known limits
-- Not tested on hardware yet.
+- Tested on hardware only as far as flashing, USB enumeration and option-byte setup (see Status).
 - No crystal: the CAN clock depends on the HSI16 trim, which is not yet verified on hardware.
 - If the option bytes couldn't be set (read protection on, an option-byte error, or the write failed), the board has no watchdog and no fault reset. With the BOOT0 pin active, a reset while powered would probably land in the ROM bootloader, because the transceiver holds PB8/BOOT0 high, so a lock-up there still needs a replug.
 - After a debugger has been attached, the fault handler may stop at a breakpoint instead of resetting until the next power-off. This only affects bench units.
