@@ -125,6 +125,8 @@ typedef struct {
 
 	struct gs_host_frame_object *from_host_buf[USBD_GS_CAN_RX_BUFFER_COUNT];
 	struct gs_host_frame_object *to_host_buf;
+	/* channel session to_host_buf was sent in, see USBD_GS_CAN_EndpointHaltCleared() */
+	uint32_t to_host_session;
 
 	/* set while the device is configured and the bulk endpoints are open */
 	bool usb_configured;

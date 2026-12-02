@@ -810,6 +810,19 @@ static uint8_t USBD_GS_CAN_DataOut(USBD_HandleTypeDef *pdev, uint8_t epnum) {
 		goto out_prepare_receive;
 	}
 
+	/*
+	 * The CAN drivers use the DLC as is (M_CAN: as an index into the HAL's
+	 * DLC-to-length table). The storage holds a full FD payload, so any
+	 * DLC up to 15 is safe for classic and FD frames alike.
+	 */
+	BUILD_BUG_ON(sizeof(hcan->from_host_buf[0]->_buf) <
+				 (IS_ENABLED(CONFIG_CANFD) ?
+				  struct_size(&hcan->from_host_buf[0]->frame, canfd, 1) :
+				  struct_size(&hcan->from_host_buf[0]->frame, classic_can, 1)));
+	if (hcan->from_host_buf[0]->frame.can_dlc > 15) {
+		goto out_prepare_receive;
+	}
+
 	channel = USBD_GS_CAN_GetChannel(hcan, hcan->from_host_buf[0]->frame.channel);
 	if (!channel || !can_accepts_from_host(channel)) {
 		// unknown or closed channel: drop, so the pool can't fill up
@@ -996,9 +1009,7 @@ static uint8_t USBD_GS_CAN_SendFrame(USBD_HandleTypeDef *pdev,
 {
 	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
 	const can_data_t *channel = gs_host_frame_object_get_channel(hcan, frame_object);
-	const struct gs_host_frame *frame = &frame_object->frame;
-	uint8_t buf[CAN_DATA_MAX_PACKET_SIZE];
-	uint8_t *send_addr;
+	struct gs_host_frame *frame = &frame_object->frame;
 	size_t len;
 
 	if (IS_ENABLED(CONFIG_CANFD) &&
@@ -1016,8 +1027,6 @@ static uint8_t USBD_GS_CAN_SendFrame(USBD_HandleTypeDef *pdev,
 		}
 	}
 
-	send_addr = (uint8_t *)frame;
-
 	/*
 	 * When talking to WinUSB it seems to help a lot if the size of
 	 * packet you send equals the max packet size. In this mode, fill
@@ -1027,18 +1036,20 @@ static uint8_t USBD_GS_CAN_SendFrame(USBD_HandleTypeDef *pdev,
 	 * (CAN-FD frames don't fit into a single the full speed USB
 	 * packet of 64 byte), so don't do any padding for CAN-FD frames
 	 * for now.
+	 *
+	 * Pad in the frame object itself (it holds whole packets): the OTG
+	 * driver (F4) reads the data from its FIFO-empty interrupt, after this
+	 * function has returned, so it must stay valid until DataIn.
 	 */
 	if (channel->feature & GS_CAN_FEATURE_PAD_PKTS_TO_MAX_PKT_SIZE &&
 		!((IS_ENABLED(CONFIG_CANFD) && frame->flags & GS_CAN_FLAG_FD))) {
-		memcpy(buf, frame, len);
+		BUILD_BUG_ON(sizeof(frame_object->_buf) < CAN_DATA_MAX_PACKET_SIZE);
 
-		// zero rest of buffer
-		memset(buf + len, 0, sizeof(buf) - len);
-		send_addr = buf;
-		len = sizeof(buf);
+		memset(frame_object->_buf + len, 0, CAN_DATA_MAX_PACKET_SIZE - len);
+		len = CAN_DATA_MAX_PACKET_SIZE;
 	}
 
-	return USBD_GS_CAN_Transmit(pdev, send_addr, len);
+	return USBD_GS_CAN_Transmit(pdev, (uint8_t *)frame, len);
 }
 
 /*
@@ -1072,6 +1083,7 @@ void USBD_GS_CAN_SendToHost(USBD_HandleTypeDef *pdev)
 
 	list_del(&frame_object->list);
 	hcan->to_host_buf = frame_object;
+	hcan->to_host_session = gs_host_frame_object_get_channel(hcan, frame_object)->session;
 
 	/* can't fail: not suspended, checked above with interrupts off */
 	USBD_GS_CAN_SendFrame(pdev, frame_object);
@@ -1081,7 +1093,8 @@ void USBD_GS_CAN_SendToHost(USBD_HandleTypeDef *pdev)
 /*
  * The host cleared ENDPOINT_HALT on one of our bulk endpoints, e.g. WinUSB's
  * WinUsb_ResetPipe() or libusb_clear_halt(). Runs in the USB interrupt,
- * after the HAL has reset the endpoint.
+ * after the HAL has reset the endpoint and before the control transfer's
+ * status stage, so the host sends nothing new on the pipe meanwhile.
  *
  * Only the USB FS peripheral (F0, G4, G0) needs this; on OTG (F4) clearing
  * the halt leaves a transfer armed and DataIn still comes.
@@ -1089,9 +1102,11 @@ void USBD_GS_CAN_SendToHost(USBD_HandleTypeDef *pdev)
  * IN: the HAL set the endpoint to NAK, so a transfer in flight is abandoned
  * and DataIn will never come for it, or nothing would ever be sent to the
  * host again. If its last packet was already acknowledged (completion
- * pending, handled right after this), it was delivered: free it. Otherwise
- * queue it to be sent again first; the host reset its data toggle too, and a
- * lost TX echo would leave the host waiting for it.
+ * pending, handled right after this), it was delivered: free it. If its
+ * channel was closed since it was sent, drop it: it belongs to an old
+ * session (the close purged the queues but couldn't take the frame in
+ * flight). Otherwise queue it to be sent again first; the host reset its
+ * data toggle too, and a lost TX echo would leave the host waiting for it.
  *
  * Known limits: if only the first packet of a two-packet (FD) frame was
  * acknowledged, the whole frame is sent again. That is right for a host that
@@ -1100,9 +1115,15 @@ void USBD_GS_CAN_SendToHost(USBD_HandleTypeDef *pdev)
  * A completion landing after the 100 us wait is treated as not delivered
  * (one duplicate frame).
  *
- * OUT (single-buffered only): the HAL set it to VALID with whatever buffer
- * it had. Stop it and arm it only with a buffer we own. The double-buffered
- * case is left as upstream (the HAL's own handling).
+ * OUT (single-buffered only): the HAL set it to VALID with whatever transfer
+ * state it had, possibly halfway through a two-packet frame.
+ * - A received packet whose completion is still pending (CTR_RX) and that
+ *   ends the transfer: the host's write completed, so let the HAL deliver
+ *   it (DataOut, right after this), which also arms the endpoint again.
+ * - Anything else (nothing received, or only the first packet of a frame
+ *   whose rest the host cancelled): drop the partial frame and arm the
+ *   endpoint afresh, only with a buffer we own.
+ * The double-buffered case is left as upstream (the HAL's own handling).
  */
 void USBD_GS_CAN_EndpointHaltCleared(USBD_HandleTypeDef *pdev, uint8_t __maybe_unused ep_addr)
 {
@@ -1113,6 +1134,8 @@ void USBD_GS_CAN_EndpointHaltCleared(USBD_HandleTypeDef *pdev, uint8_t __maybe_u
 	}
 
 #if defined(USB) || defined(USB_DRD_FS)
+	PCD_HandleTypeDef *hpcd = pdev->pData;
+
 	if (ep_addr == GSUSB_ENDPOINT_IN) {
 		/*
 		 * A packet already on the wire when the HAL wrote NAK still
@@ -1128,14 +1151,15 @@ void USBD_GS_CAN_EndpointHaltCleared(USBD_HandleTypeDef *pdev, uint8_t __maybe_u
 		struct gs_host_frame_object *frame_object = hcan->to_host_buf;
 
 		if (frame_object) {
-			PCD_HandleTypeDef *hpcd = pdev->pData;
 			const uint8_t epnum = GSUSB_ENDPOINT_IN & 0x7FU;
 			PCD_EPTypeDef *ep = &hpcd->IN_ep[epnum];
+			const can_data_t *channel = gs_host_frame_object_get_channel(hcan, frame_object);
 
 			/* xfer_len still includes the packet just sent */
 			const bool delivered =
 				(PCD_GET_ENDPOINT(hpcd->Instance, epnum) & USBD_GS_CAN_EP_CTR_TX) &&
 				ep->xfer_len <= PCD_GET_EP_TX_CNT(hpcd->Instance, epnum);
+			const bool stale = channel->session != hcan->to_host_session;
 
 			/*
 			 * Make the HAL treat a pending completion as the end of the
@@ -1146,7 +1170,7 @@ void USBD_GS_CAN_EndpointHaltCleared(USBD_HandleTypeDef *pdev, uint8_t __maybe_u
 			ep->xfer_len = 0;
 
 			hcan->to_host_buf = NULL;
-			if (delivered) {
+			if (delivered || stale) {
 				list_add_tail(&frame_object->list, &hcan->list_frame_pool);
 			} else {
 				list_add(&frame_object->list, &hcan->list_to_host);
@@ -1158,11 +1182,30 @@ void USBD_GS_CAN_EndpointHaltCleared(USBD_HandleTypeDef *pdev, uint8_t __maybe_u
 
 #if (defined(USB) || defined(USB_DRD_FS)) && !USBD_GS_CAN_OUT_DOUBLE_BUFFERED
 	if (ep_addr == GSUSB_ENDPOINT_OUT) {
-		PCD_SET_EP_RX_STATUS(((PCD_HandleTypeDef *)pdev->pData)->Instance,
-							 GSUSB_ENDPOINT_OUT,
-							 USB_EP_RX_NAK);
+		const uint8_t epnum = GSUSB_ENDPOINT_OUT & 0x7FU;
+		PCD_EPTypeDef *ep = &hpcd->OUT_ep[epnum];
 
 		bool was_irq_enabled = disable_irq();
+
+		/* the HAL's own end-of-transfer test, see HAL_PCD_IRQHandler() */
+		if ((PCD_GET_ENDPOINT(hpcd->Instance, epnum) & USB_EP_CTR_RX) &&
+			hcan->from_host_buf[0] &&
+			(ep->xfer_len == 0U ||
+			 PCD_GET_EP_RX_CNT(hpcd->Instance, epnum) < ep->maxpacket)) {
+			/*
+			 * Completed frame waiting for DataOut. The hardware set the
+			 * endpoint to NAK when it took the packet; keep it so until
+			 * DataOut arms it again.
+			 */
+			PCD_SET_EP_RX_STATUS(hpcd->Instance, epnum, USB_EP_RX_NAK);
+			restore_irq(was_irq_enabled);
+			return;
+		}
+
+		PCD_SET_EP_RX_STATUS(hpcd->Instance, epnum, USB_EP_RX_NAK);
+		/* a first packet of a cancelled frame: drop it with the frame */
+		PCD_CLEAR_RX_EP_CTR(hpcd->Instance, epnum);
+
 		USBD_GS_Prefill_RX_Buffers(hcan);
 		if (usbd_gs_can_rx_buffers_owned(hcan))
 			USBD_GS_CAN_PrepareReceive(pdev);
