@@ -29,12 +29,6 @@
 #include "can_drv.h"
 #include "timer.h"
 
-#define M_CAN_PSR_ACT_SYNC		  0
-#define M_CAN_PSR_ACT_IDLE		  1
-#define M_CAN_PSR_ACT_RECEIVER	  2
-#define M_CAN_PSR_ACT_TRANSMITTER 3
-
-#define M_CAN_SYNC_BUS_TIMEOUT_MS 100
 
 const struct gs_device_bt_const CAN_btconst = {
 	.feature =
@@ -355,6 +349,7 @@ void can_drv_read_reg_status(struct can_channel *channel)
 {
 	channel->reg_status.ecr = channel->channel.Instance->ECR;
 	channel->reg_status.psr = channel->channel.Instance->PSR;  /* DLEC and LEC are clear on read */
+	channel->reg_status.cccr = channel->channel.Instance->CCCR;
 }
 
 bool can_drv_handle_bus_error(const struct can_channel *channel, struct gs_host_frame *frame)
@@ -416,7 +411,9 @@ void can_drv_handle_state_change(const struct can_channel *channel, struct gs_ho
 	const uint8_t rx_err = FIELD_GET(FDCAN_ECR_REC, reg_ecr);
 
 	const enum gs_can_state tx_state = can_err_to_state(tx_err);
-	const enum gs_can_state rx_state = can_err_to_state(rx_err);
+	/* REC is 7 bits (0..127); reaching 128 sets RP instead */
+	const enum gs_can_state rx_state = (reg_ecr & FDCAN_ECR_RP) ?
+		GS_CAN_STATE_ERROR_PASSIVE : can_err_to_state(rx_err);
 
 	if (tx_state >= rx_state) {
 		frame->classic_can->data[1] |= gs_can_tx_state_to_frame(tx_state);
@@ -427,26 +424,25 @@ void can_drv_handle_state_change(const struct can_channel *channel, struct gs_ho
 	}
 }
 
-static void m_can_synchronize_bus(struct can_channel *channel)
+/*
+ * On bus-off the M_CAN sets CCCR.INIT and stops. Once INIT is cleared it
+ * runs the recovery sequence itself, with PSR.BO set until it completes;
+ * at a low bit rate or with the bus held dominant that takes long or
+ * forever.
+ */
+bool can_drv_bus_off_halted(const struct can_channel *channel)
 {
-	const uint32_t timeout = HAL_GetTick() + M_CAN_SYNC_BUS_TIMEOUT_MS;
-	uint32_t now;
-
-	do {
-		can_drv_read_reg_status(channel);
-		if (FIELD_GET(FDCAN_PSR_ACT, channel->reg_status.psr) != M_CAN_PSR_ACT_SYNC) {
-			return;
-		}
-
-		now = HAL_GetTick();
-	} while (!time_after(now, timeout));
+	return (channel->reg_status.psr & FDCAN_PSR_BO) &&
+		   (channel->reg_status.cccr & FDCAN_CCCR_INIT);
 }
 
+/*
+ * Doesn't wait for the recovery: the caller holds USB off meanwhile, and
+ * the main loop reports the restart once the controller leaves bus-off.
+ */
 void can_drv_handle_bus_off_recovery(struct can_channel *channel)
 {
 	HAL_FDCAN_AbortTxRequest(&channel->channel, FDCAN_TX_BUFFER0 | FDCAN_TX_BUFFER1 | FDCAN_TX_BUFFER2);
 	HAL_FDCAN_Stop(&channel->channel);
 	HAL_FDCAN_Start(&channel->channel);
-
-	m_can_synchronize_bus(channel);
 }

@@ -40,6 +40,7 @@ struct can_drv_reg_status {
 #elif defined(CONFIG_M_CAN)
 	uint32_t ecr;
 	uint32_t psr;
+	uint32_t cccr;
 #endif
 };
 
@@ -90,6 +91,8 @@ typedef struct can_channel {
 	uint32_t run;
 	/* CAN_REPORT_* status frames owed to the host (no frame was free) */
 	uint8_t report_owed;
+	/* restarted from bus-off; the controller is working through its recovery */
+	bool bus_off_recovering;
 	/* RX FIFO overflowed; flag the next frame to the host */
 	bool rx_overflow;
 	uint32_t rx_overflows;

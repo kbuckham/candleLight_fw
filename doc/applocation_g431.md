@@ -29,6 +29,8 @@ Based on upstream candleLight `master` (3e0a95d, 2026-11-25). Compared with the 
 | Watchdog (about 1 s) and a reset instead of a hang on a fault, when a reset is safe (see above) | Any lock-up recovers by itself |
 | Smaller fixes: vector table set after a ROM "leave DFU" jump; TSEG1 of 256 no longer truncated; AHB clock settles 1 µs at /2 before going to 160 MHz; frames from the host with a DLC above 15 are dropped | From the reviews |
 | Bus-off and error state can't be committed, or a recovery restart the controller, after the host closed the channel or USB suspended it; a status frame that found no free buffer is sent later instead of lost, and the recovery doesn't wait for it | A stale bus-off recovery could put a closed channel back on the bus (ACKing) before the host reopened it |
+| Bus-off recovery follows the controller: only a controller halted in bus-off is restarted, "restarted" is reported when it actually leaves bus-off, and leaving bus-off cancels a pending restart. Host test: `tests/can_recovery/run.sh` | A restart timer could restart a healthy channel (e.g. after a resume from bus-off), dropping frames already echoed; "restarted" could reach the host while still bus-off (slow bus, or held dominant) |
+| RX error-passive reported as such in the state frame | The 7-bit RX error counter never reaches 128; the separate RX-passive bit is now used |
 | RX FIFO overflow reported to the host (`GS_CAN_FLAG_OVERFLOW`) | Lost frames are visible: Linux counts them, Nightrider warns |
 | Diagnostics string (USB string index 0xE1) | Reset cause, clock trim and error, overflows, uptime for bench tests |
 
@@ -55,7 +57,7 @@ The USB ID stays 1d50:606f, so Linux `gs_usb`, WinUSB and Nightrider see it as a
   - **Baseline build without the trim:** `cmake ... -DAPPLOCATION_HSI_TRIM=OFF`. HSI16 stays at the factory trim; the diagnostics show `trim=off`. Use it to test USB behaviour separately from the clock.
   - After a gap in USB frames it measures afresh with short windows before claiming lock again.
   - It settles within a few seconds of enumeration. After that it re-checks every second, which tracks temperature drift.
-  - The remaining error is at most half a trim step plus 0.03%, plus the host's own SOF error. That's about 0.18% if a step is 0.3%. If the real step is 0.5% or more, the margin to the bus's ±0.31% is too thin. The step size isn't confirmed on hardware yet; the diagnostics string shows the learned value.
+  - The remaining error is at most half a trim step plus 0.03%, plus the host's own SOF error. That's about 0.18% if a step is 0.3%. Until it has measured a step (`step=~` in the diagnostics) it uses the assumed 0.3%, so the remaining error can be up to 0.18% even if the real step is smaller. If the real step is 0.5% or more, the margin to the bus's ±0.31% is too thin. The step size isn't confirmed on hardware yet; the diagnostics string shows the learned value.
   - The trim stays within ±8 steps of the start value. A unit further off than that stays off; the diagnostics then show `lock=0`.
   - It only works while USB is active and configured. When suspended, it keeps the last trim.
   - The host simulation `tests/hsi_trim/run.sh` (exits 1 on failure) covers several cases: wrong guesses of the step direction and size, jitter and outliers, bursts where the USB interrupt is busy, drift, a host SOF that is off, slow main-loop polling, the ±8-step limit, calibration boundaries near the factory code, `HSICAL` not following the trim, and SOF gaps (also that the diagnostics drop `lock` during a gap).
@@ -111,7 +113,7 @@ Options (add to the `cmake` line):
 - If the option bytes couldn't be set (read protection on, an option-byte error, or the write failed), the board has no watchdog and no fault reset. With the BOOT0 pin active, a reset while powered would probably land in the ROM bootloader, because the transceiver holds PB8/BOOT0 high, so a lock-up there still needs a replug.
 - After a debugger has been attached, the fault handler may stop at a breakpoint instead of resetting until the next power-off. This only affects bench units.
 - USB suspend/resume:
-  - On suspend, CAN goes off the bus and the queues are kept. On resume (same session), channels that were running restart with the same settings, queued frames are sent and echoes delivered. The host isn't told about the pause; a bus-off state is cleared.
+  - On suspend, CAN goes off the bus and the queues are kept. On resume (same session), channels that were running restart with the same settings, queued frames are sent and echoes delivered. The host isn't told about the pause. A channel that was bus-off is started again; if the controller is still bus-off it reports bus-off, then "restarted" once the controller has recovered by itself (it isn't restarted a second time).
   - Frames already handed to the CAN controller (and echoed, as candleLight always does) when the suspend came may not reach the bus.
 - A USB reset stops all channels and drops their queues. The host has to open them again.
 - Host clears ENDPOINT_HALT:
@@ -119,8 +121,9 @@ Options (add to the `cmake` line):
   - on the OUT endpoint: a frame the host finished writing is kept and sent; the first half of an FD frame whose second half the host cancelled is dropped. A host that clears the halt *without* cancelling a write it started loses that one frame (and its echo).
 - A frame already handed to the USB hardware when the host closes a channel (no clear-halt) is still delivered when the host reads again, possibly after reopening. Linux `gs_usb` drops such a stray echo with a warning. The USB FS hardware can't take a submitted transfer back.
 - If no frame buffer is free when the CAN state changes, the status frame is sent later. Bus-off and "restarted" are reported in that order, and the last frame always matches the controller; if the channel goes bus-off again before the earlier frames could be sent, only the latest bus-off is reported. For other changes (warning, passive, active) the host gets the state at the time the frame is sent, so it can miss a short-lived one. If received frames were waiting when an automatic bus-off recovery restarts the controller, they are lost and the next received frame carries the overflow flag.
+- After a restart from bus-off, "restarted" comes only when the controller has finished its recovery sequence (129 × 11 recessive bits: about 140 ms at 10 kbit/s). With the bus held dominant it stays bus-off, and the host gets no "restarted".
 - The USB OUT endpoint is single-buffered on the G4. PR #176 reported errors with double buffering, and that hasn't been retested.
-- Other boards (F0/F4, bxCAN): bus-off recovery is not protected against a host closing the channel at the same moment (the M_CAN boards are); masking USB there would let a stuck bus hang USB, because bxCAN start waits without a timeout.
+- Other boards (F0/F4, bxCAN): bus-off recovery is not protected against a host closing the channel at the same moment (the M_CAN boards are); masking USB there would let a stuck bus hang USB, because bxCAN start waits without a timeout. bxCAN can't show whether it is halted or recovering, so if it recovers and goes bus-off again between two reads, it isn't restarted again until the host restarts it (M_CAN detects this).
 - Other boards (F0/F4, bxCAN) keep upstream's suspend behaviour (CAN off and queues purged, no restart), since bxCAN start waits without a timeout and would hang the USB interrupt on a stuck bus.
 
 ## Diagnostics

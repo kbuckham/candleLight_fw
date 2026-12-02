@@ -48,6 +48,14 @@ enum gs_can_state can_drv_get_state(const struct can_channel *channel);
 void can_drv_get_device_state(const struct can_channel *channel, struct gs_device_state *state);
 void can_drv_handle_state_change(const struct can_channel *channel, struct gs_host_frame *frame);
 
+/*
+ * True if the controller is in bus-off and stays there until restarted
+ * (from the last can_drv_read_reg_status()). False while it is working
+ * through the bus-off recovery sequence (128 x 11 recessive bits) itself:
+ * a restart then would only start that over.
+ */
+bool can_drv_bus_off_halted(const struct can_channel *channel);
+/* Restart a halted controller; returns without waiting for the recovery. */
 void can_drv_handle_bus_off_recovery(struct can_channel *channel);
 
 /* true (once) if the RX FIFO lost a frame since the last call */
