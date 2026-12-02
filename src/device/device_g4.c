@@ -53,7 +53,7 @@ uint32_t device_reset_flags(void)
 }
 
 /*
- * HSI16 -> PLL (M=1, N=20): VCO 320 MHz
+ * HSI16 -> PLL (M=2, N=40): PLL input 8 MHz, VCO 320 MHz
  *   R=/2 -> SYSCLK 160 MHz
  *   Q=/4 -> FDCAN kernel clock 80 MHz (CAN_CLOCK_SPEED)
  * HSI48 -> USB, trimmed against the host's USB start-of-frame by the CRS.
@@ -89,19 +89,24 @@ void device_sysclock_config(void)
 		.HSI48State = RCC_HSI48_ON,
 		.PLL.PLLState = RCC_PLL_ON,
 		.PLL.PLLSource = RCC_PLLSOURCE_HSI,
-		.PLL.PLLM = RCC_PLLM_DIV1,
+		/*
+		 * PLL input HSI16/2 = 8 MHz: well inside the 2.66-16 MHz input
+		 * range even with HSI16 a few % fast (factory error, trim).
+		 */
+		.PLL.PLLM = RCC_PLLM_DIV2,
 #ifdef APPLOCATION_BENCH_80MHZ
 		/*
 		 * Bench only: VCO 160 MHz, SYSCLK and FDCAN 80 MHz. With HSI16
 		 * up to ~9% fast (factory error plus a calibration boundary)
-		 * everything stays within its rating (SYSCLK 170, VCO 344 MHz).
+		 * everything stays within its rating (PLL input 16, VCO 344,
+		 * SYSCLK 170 MHz).
 		 */
-		.PLL.PLLN = 10,
+		.PLL.PLLN = 20,
 		.PLL.PLLP = RCC_PLLP_DIV2,
 		.PLL.PLLQ = RCC_PLLQ_DIV2,
 		.PLL.PLLR = RCC_PLLR_DIV2,
 #else
-		.PLL.PLLN = 20,
+		.PLL.PLLN = 40,
 		.PLL.PLLP = RCC_PLLP_DIV2,
 		.PLL.PLLQ = RCC_PLLQ_DIV4,
 		.PLL.PLLR = RCC_PLLR_DIV2,
@@ -129,8 +134,9 @@ void device_sysclock_config(void)
 	}
 	MODIFY_REG(RCC->CFGR, RCC_CFGR_HPRE, RCC_SYSCLK_DIV1);
 	/*
-	 * SysTick was set up for 80 MHz by HAL_RCC_ClockConfig(); it is set
-	 * up again for 160 MHz from SystemCoreClock at the end of this
+	 * SysTick was set up for HCLK/2 by HAL_RCC_ClockConfig(); it is set
+	 * up again for the full HCLK (160 MHz, bench build 80 MHz) from
+	 * SystemCoreClock at the end of this
 	 * function (HAL_SYSTICK_Config()).
 	 */
 	SystemCoreClockUpdate();
