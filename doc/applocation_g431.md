@@ -121,8 +121,9 @@ Options (add to the `cmake` line):
 - A USB reset stops all channels and drops their queues. The host has to open them again.
 - Host clears ENDPOINT_HALT:
   - on the IN endpoint while an FD frame is half sent: the whole frame is sent again. That is right for a host that cancelled its pending transfers first (as libusb and WinUSB usage expects); otherwise one frame is misaligned. A completion arriving more than 100 µs after the request can give one duplicate frame. A frame from a channel the host closed since is dropped, not sent again.
-  - on the OUT endpoint: a frame the host finished writing is kept and sent; the first half of an FD frame whose second half the host cancelled is dropped.
-- If no frame buffer is free when the CAN state changes, the status frame is sent later and reports the state at that time. In that case the host can miss a short-lived state (e.g. see "restarted" without the bus-off before it).
+  - on the OUT endpoint: a frame the host finished writing is kept and sent; the first half of an FD frame whose second half the host cancelled is dropped. A host that clears the halt *without* cancelling a write it started loses that one frame (and its echo).
+- A frame already handed to the USB hardware when the host closes a channel (no clear-halt) is still delivered when the host reads again, possibly after reopening. Linux `gs_usb` drops such a stray echo with a warning. The USB FS hardware can't take a submitted transfer back.
+- If no frame buffer is free when the CAN state changes, the status frame is sent later. Bus-off and "restarted" are always reported, in that order; for other changes (warning, passive, active) the host gets the state at the time the frame is sent, so it can miss a short-lived one.
 - The USB OUT endpoint is single-buffered on the G4. PR #176 reported errors with double buffering, and that hasn't been retested.
 - Other boards (F0/F4, bxCAN): bus-off recovery is not protected against a host closing the channel at the same moment (the M_CAN boards are); masking USB there would let a stuck bus hang USB, because bxCAN start waits without a timeout.
 - Other boards (F0/F4, bxCAN) keep upstream's suspend behaviour (CAN off and queues purged, no restart), since bxCAN start waits without a timeout and would hang the USB interrupt on a stuck bus.
@@ -146,5 +147,5 @@ ovf=0 up=1234s trim=66/64 cal=98 err=+812@0s step=3100 lock=1 adj=2 bnd=0 rst=PI
 | `step` | Learned ppm per trim step. With `~` in front: not learned yet, this is the starting guess |
 | `lock` | 1 = error within the dead band. `hold` = adjusting stopped because `HSICAL` didn't follow a trim write |
 | `adj` | Number of trim changes since boot |
-| `bnd` | Steps refused or undone at a calibration boundary (multiple of 64). Above 0 means the factory code is near one |
+| `bnd` | Steps refused or undone at a calibration boundary (multiple of 64), or undone because their measured effect was implausible. Above 0 usually means the factory code is near a boundary |
 | `ovf` | CAN RX FIFO overflows since boot |
