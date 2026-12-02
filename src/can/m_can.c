@@ -139,7 +139,8 @@ void can_init(struct can_channel *channel, const struct board_channel_config *co
 static void m_can_set_bittiming(struct can_channel *channel)
 {
 	const struct gs_device_bittiming *bt = &channel->bittiming;
-	const uint8_t tseg1 = bt->prop_seg + bt->phase_seg1;
+	/* up to 256: don't truncate to 8 bits */
+	const uint16_t tseg1 = bt->prop_seg + bt->phase_seg1;
 
 	channel->channel.Init.NominalSyncJumpWidth = bt->sjw;
 	channel->channel.Init.NominalTimeSeg1 = tseg1;

@@ -96,7 +96,12 @@ void __initialize_hardware_early(void)
 		}
 	}
 
-#if defined(__VTOR_PRESENT)
+/*
+ * Cortex-M3/M4 always have VTOR, but their CMSIS headers don't define
+ * __VTOR_PRESENT. After the ROM bootloader's "leave DFU" jump (no reset)
+ * VTOR still points at the ROM, so set it on those cores too.
+ */
+#if (defined(__VTOR_PRESENT) && __VTOR_PRESENT) || (defined(__CORTEX_M) && (__CORTEX_M >= 3U))
 	/*
 	 * If SCB->VTOR is configured to be not located at FLASH_BASE, this will be overwritten by
 	 * `SystemInit()`.

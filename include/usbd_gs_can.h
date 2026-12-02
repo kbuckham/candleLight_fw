@@ -72,10 +72,20 @@ extern USBD_ClassTypeDef USBD_GS_CAN;
 #define USBD_GS_CAN_RX_BUFFER_COUNT 1
 #endif
 
+/*
+ * The USB HAL copies whole packets (up to CAN_DATA_MAX_PACKET_SIZE) into the
+ * receive buffer, even past the requested length on the last packet of a
+ * multi-packet transfer. Round the storage up to whole packets so an
+ * over-long transfer from the host can't write into the next object.
+ */
+#define GS_HOST_FRAME_BUF_SIZE \
+		(((GS_HOST_FRAME_SIZE + CAN_DATA_MAX_PACKET_SIZE - 1) / CAN_DATA_MAX_PACKET_SIZE) * \
+		 CAN_DATA_MAX_PACKET_SIZE)
+
 struct gs_host_frame_object {
 	struct list_head list;
 	union {
-		uint8_t _buf[GS_HOST_FRAME_SIZE];
+		uint8_t _buf[GS_HOST_FRAME_BUF_SIZE];
 		struct gs_host_frame frame;
 	};
 };
@@ -108,6 +118,9 @@ typedef struct {
 
 	struct gs_host_frame_object *from_host_buf[USBD_GS_CAN_RX_BUFFER_COUNT];
 	struct gs_host_frame_object *to_host_buf;
+
+	/* set while the device is configured and the bulk endpoints are open */
+	bool usb_configured;
 
 	can_data_t channels[NUM_CAN_CHANNEL];
 
@@ -142,6 +155,23 @@ void usbd_gs_can_purge_to_host_list_by_channel(USBD_GS_CAN_HandleTypeDef *hcan,
 # define USB_INTERFACE	  USB
 # define USB_INTERRUPT	  USB_LP_IRQn
 #endif
+
+/*
+ * Hold off the USB interrupt (and with it every host request that starts or
+ * stops a channel) while the main loop changes controller state. SysTick
+ * keeps running, so HAL timeouts still work. The USB hardware NAKs meanwhile.
+ */
+static inline void usbd_gs_can_irq_mask(void)
+{
+	NVIC_DisableIRQ(USB_INTERRUPT);
+	__DSB();
+	__ISB();
+}
+
+static inline void usbd_gs_can_irq_unmask(void)
+{
+	NVIC_EnableIRQ(USB_INTERRUPT);
+}
 
 uint8_t USBD_GS_CAN_Init(USBD_GS_CAN_HandleTypeDef *hcan, USBD_HandleTypeDef *pdev);
 void USBD_GS_CAN_SuspendCallback(USBD_HandleTypeDef *pdev);

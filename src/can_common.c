@@ -241,78 +241,86 @@ void can_disable(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
 	led_set_mode(&channel->leds, LED_MODE_OFF);
 }
 
+#ifdef CONFIG_CAN_RESUME
 /*
- * USB suspend: go off the bus, as before, but remember how the channel was
- * running. If the host then resumes the bus (USB resume signalling, same
- * session), can_resume() starts the channel again with the same settings.
- * Without this the host still thinks the channel is open, but nothing is
- * sent or received until it is closed and opened again.
+ * USB suspend pauses a running channel: it goes off the bus, but the frames
+ * queued in both directions are kept, including the TX echoes the host is
+ * waiting for (a host such as Nightrider holds a TX slot per echo). On USB
+ * resume (same session) can_resume() restarts the channel with the same
+ * settings, the queued TX frames are sent and the echoes delivered.
  *
- * Any mode request from the host cancels the pending resume, and so does a
- * USB reset (see can_usb_reset()): the host will configure the channel itself.
+ * Any mode request from the host cancels the pending restart, and a USB
+ * reset stops the channel and purges its queues (USBD_GS_CAN_DeInit()).
+ *
+ * Runs in the USB interrupt.
  */
-void can_suspend(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
+void can_suspend(USBD_GS_CAN_HandleTypeDef __maybe_unused *hcan, struct can_channel *channel)
 {
 	/* A second suspend without a resume in between keeps the saved state. */
 	if (!can_is_enabled(channel)) {
 		return;
 	}
 
-	const uint32_t feature = channel->feature;
-	const enum can_channel_flag flags = channel->flags;
+	channel->resume.feature = channel->feature;
+	channel->resume.flags = channel->flags;
 #ifdef CONFIG_CANFD
-	const struct gs_device_tdc tdc = channel->tdc;
+	channel->resume.tdc = channel->tdc;
 #endif
 
-	can_disable(hcan, channel);
+	can_drv_disable(channel);
+	board_phy_power_set(channel, false);
+	channel->bus_off_restart = CAN_CHANNEL_BUS_OFF_RESTART_DISABLED;
+	channel->state = GS_CAN_STATE_STOPPED;
+	led_set_mode(&channel->leds, LED_MODE_OFF);
 
-	channel->resume.feature = feature;
-	channel->resume.flags = flags;
-#ifdef CONFIG_CANFD
-	channel->resume.tdc = tdc;
-#endif
 	channel->resume.pending = true;
 }
 
+/* Runs in the USB interrupt. */
 void can_resume(struct can_channel *channel)
 {
 	if (!channel->resume.pending) {
 		return;
 	}
 
-	/* bittiming and data_bittiming are kept by can_disable() */
+	/* bittiming and data_bittiming are unchanged */
 	channel->flags = channel->resume.flags;
 #ifdef CONFIG_CANFD
 	channel->tdc = channel->resume.tdc;
 #endif
 	can_enable(channel, channel->resume.feature);
-	channel->resume.restarted = true;
+}
+#else
+/* Upstream behaviour: stop the channel on suspend, nothing on resume. */
+void can_suspend(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
+{
+	can_disable(hcan, channel);
 }
 
-/*
- * A USB reset means the host will set the channels up again. Cancel a
- * pending restart, and stop a channel that only runs because of a resume:
- * a reset straight after a resume (e.g. the host rebooted while keeping
- * USB power) must not leave the adapter on the bus with nobody using it.
- */
-void can_usb_reset(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
+void can_resume(struct can_channel __maybe_unused *channel)
 {
-	if (channel->resume.restarted) {
-		can_disable(hcan, channel);
-	} else {
-		can_cancel_resume(channel);
-	}
 }
+#endif
 
 void can_cancel_resume(struct can_channel *channel)
 {
 	channel->resume.pending = false;
-	channel->resume.restarted = false;
+}
+
+/* Frames from the host are only taken for a running or paused channel. */
+bool can_accepts_from_host(const struct can_channel *channel)
+{
+	return can_is_enabled(channel) || channel->resume.pending;
 }
 
 void CAN_SendFrame(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 {
 	struct gs_host_frame_object *frame_object;
+
+	/* stopped or paused: keep the frames queued, don't touch the controller */
+	if (!can_is_enabled(channel)) {
+		return;
+	}
 
 	bool was_irq_enabled = disable_irq();
 	frame_object = list_first_entry_or_null(&channel->list_from_host,
@@ -593,6 +601,16 @@ void CAN_HandleError(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 	} else if (can_bus_error_pending(channel)) {
 		can_handle_bus_error(hcan, channel);
 	} else if (can_bus_off_recovery_pending(channel)) {
-		can_handle_bus_off_recovery(hcan, channel);
+		/*
+		 * The recovery restarts the controller. Keep host requests out
+		 * meanwhile and check again: the host may just have stopped or
+		 * restarted the channel, and a stale recovery must not put it back
+		 * on the bus.
+		 */
+		usbd_gs_can_irq_mask();
+		if (can_is_enabled(channel) && can_bus_off_recovery_pending(channel)) {
+			can_handle_bus_off_recovery(hcan, channel);
+		}
+		usbd_gs_can_irq_unmask();
 	}
 }

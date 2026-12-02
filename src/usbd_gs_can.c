@@ -290,26 +290,67 @@ static inline uint8_t USBD_GS_CAN_PrepareReceive(USBD_HandleTypeDef *pdev)
 	return USBD_LL_PrepareReceive(pdev, GSUSB_ENDPOINT_OUT, (uint8_t *)frame, size);
 }
 
+static bool USBD_GS_Prefill_RX_Buffers(USBD_GS_CAN_HandleTypeDef *hcan);
+
+static bool usbd_gs_can_rx_buffers_owned(const USBD_GS_CAN_HandleTypeDef *hcan)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(hcan->from_host_buf); i++) {
+		if (!hcan->from_host_buf[i])
+			return false;
+	}
+
+	return true;
+}
+
+// Runs in the USB interrupt (SET_CONFIGURATION).
 static uint8_t USBD_GS_CAN_Start(USBD_HandleTypeDef *pdev, uint8_t __maybe_unused cfgidx)
 {
-	assert_basic(pdev->pClassData);
+	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
+
+	assert_basic(hcan);
+
+	/* A frame still marked in flight belongs to an abandoned transfer. */
+	usbd_gs_can_purge_to_host_buf(hcan);
+
 	USBD_LL_OpenEP(pdev, GSUSB_ENDPOINT_IN,	 USBD_EP_TYPE_BULK, CAN_DATA_MAX_PACKET_SIZE);
 	USBD_LL_OpenEP(pdev, GSUSB_ENDPOINT_OUT, USBD_EP_TYPE_BULK, CAN_DATA_MAX_PACKET_SIZE);
-	USBD_GS_CAN_PrepareReceive(pdev);
+
+	bool was_irq_enabled = disable_irq();
+	hcan->usb_configured = true;
+
+	/*
+	 * The host can configure the device before the main loop first reserved
+	 * the RX buffers, or while the frame pool is empty. Only arm OUT with
+	 * buffers we own; otherwise it stays NAKed and
+	 * USBD_GS_CAN_ReceiveFromHost() arms it once buffers are available.
+	 */
+	USBD_GS_Prefill_RX_Buffers(hcan);
+	if (usbd_gs_can_rx_buffers_owned(hcan))
+		USBD_GS_CAN_PrepareReceive(pdev);
+	restore_irq(was_irq_enabled);
 
 	return USBD_OK;
 }
 
+// Runs in the USB interrupt (USB reset, or a configuration change).
 static uint8_t USBD_GS_CAN_DeInit(USBD_HandleTypeDef *pdev, uint8_t __maybe_unused cfgidx)
 {
 	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
 
+	bool was_irq_enabled = disable_irq();
+	/* no new IN transfers until configured again */
+	hcan->usb_configured = false;
+	restore_irq(was_irq_enabled);
+
 	usbd_gs_can_purge_to_host_buf(hcan);
 	is_usb_suspend_cb = false;
 
-	/* After a USB reset the host configures the channels again. */
+	/*
+	 * The host has lost the session (e.g. it rebooted while keeping USB
+	 * power): go off the bus until it opens the channels again.
+	 */
 	for (unsigned int i = 0; i < ARRAY_SIZE(hcan->channels); i++) {
-		can_usb_reset(hcan, &hcan->channels[i]);
+		can_disable(hcan, &hcan->channels[i]);
 	}
 
 	USBD_LL_CloseEP(pdev, GSUSB_ENDPOINT_IN);
@@ -715,8 +756,10 @@ static uint8_t USBD_GS_CAN_DataIn(USBD_HandleTypeDef *pdev, uint8_t __maybe_unus
 	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
 
 	bool was_irq_enabled = disable_irq();
-	list_add_tail(&hcan->to_host_buf->list, &hcan->list_frame_pool);
-	hcan->to_host_buf = NULL;
+	if (hcan->to_host_buf) {
+		list_add_tail(&hcan->to_host_buf->list, &hcan->list_frame_pool);
+		hcan->to_host_buf = NULL;
+	}
 	restore_irq(was_irq_enabled);
 
 	return USBD_OK;
@@ -760,14 +803,16 @@ static uint8_t USBD_GS_CAN_DataOut(USBD_HandleTypeDef *pdev, uint8_t epnum) {
 	assert_basic(hcan->from_host_buf[0]);
 
 	uint32_t rxlen = USBD_LL_GetRxDataSize(pdev, epnum);
-	if (rxlen < (struct_size(&hcan->from_host_buf[0]->frame, classic_can, 1))) {
+	if (rxlen < (struct_size(&hcan->from_host_buf[0]->frame, classic_can, 1)) ||
+		rxlen > GS_HOST_FRAME_SIZE) {
 		// Invalid frame length, just ignore it and receive into the same buffer
 		// again next time.
 		goto out_prepare_receive;
 	}
 
 	channel = USBD_GS_CAN_GetChannel(hcan, hcan->from_host_buf[0]->frame.channel);
-	if (!channel) {
+	if (!channel || !can_accepts_from_host(channel)) {
+		// unknown or closed channel: drop, so the pool can't fill up
 		goto out_prepare_receive;
 	}
 
@@ -813,11 +858,8 @@ static uint8_t USBD_GS_CAN_DataOut(USBD_HandleTypeDef *pdev, uint8_t epnum) {
 out_prepare_receive:
 	// We can not unconditionally re-enable RX if the pre-allocated
 	// buffers are not fully ready.
-	for (unsigned i = 0; i < ARRAY_SIZE(hcan->from_host_buf); ++i) {
-		if (!hcan->from_host_buf[i])
-			return USBD_OK;
-	}
-	USBD_GS_CAN_PrepareReceive(pdev);
+	if (usbd_gs_can_rx_buffers_owned(hcan))
+		USBD_GS_CAN_PrepareReceive(pdev);
 
 	return USBD_OK;
 }
@@ -932,7 +974,8 @@ void USBD_GS_CAN_ReceiveFromHost(USBD_HandleTypeDef *pdev)
 	// with OUT endpoint double-buffering before (re)starting the RX. */
 	bool rx_ready = USBD_GS_Prefill_RX_Buffers(hcan);
 
-	if (rx_ready)
+	// Arm only an open endpoint; USBD_GS_CAN_Start() arms it otherwise.
+	if (rx_ready && hcan->usb_configured)
 		USBD_GS_CAN_PrepareReceive(pdev);
 
 	restore_irq(was_irq_enabled);
@@ -998,43 +1041,40 @@ static uint8_t USBD_GS_CAN_SendFrame(USBD_HandleTypeDef *pdev,
 	return USBD_GS_CAN_Transmit(pdev, send_addr, len);
 }
 
+/*
+ * Send the next frame to the host. Runs in the main loop.
+ *
+ * Checking the USB state, taking the frame and submitting it happen with
+ * interrupts off, so a USB reset (DeInit, in the USB interrupt) can't run in
+ * between. Each frame then has exactly one way back to the pool:
+ * USBD_GS_CAN_DataIn() when the transfer completes, or
+ * usbd_gs_can_purge_to_host_buf() when it is abandoned by a reset.
+ * Frames stay queued while not configured or suspended.
+ */
 void USBD_GS_CAN_SendToHost(USBD_HandleTypeDef *pdev)
 {
 	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
 
 	bool was_irq_enabled = disable_irq();
-	if (hcan->to_host_buf) {
+	if (hcan->to_host_buf || !hcan->usb_configured || is_usb_suspend_cb) {
 		restore_irq(was_irq_enabled);
 		return;
 	}
 
-	hcan->to_host_buf = list_first_entry_or_null(&hcan->list_to_host,
-												 struct gs_host_frame_object,
-												 list);
-	if (!hcan->to_host_buf) {
+	struct gs_host_frame_object *frame_object =
+		list_first_entry_or_null(&hcan->list_to_host,
+								 struct gs_host_frame_object,
+								 list);
+	if (!frame_object) {
 		restore_irq(was_irq_enabled);
 		return;
 	}
 
-	list_del(&hcan->to_host_buf->list);
-	restore_irq(was_irq_enabled);
+	list_del(&frame_object->list);
+	hcan->to_host_buf = frame_object;
 
-	uint8_t result = USBD_GS_CAN_SendFrame(pdev, hcan->to_host_buf);
-	if (result == USBD_OK)
-		return;
-
-	/*
-	 * If USBD_GS_CAN_SendFrame() fails, it will be due to a USB suspend event
-	 * (is_usb_suspend_cb == true).
-	 * For now the firmware shuts down the CAN interface during suspend and
-	 * hcan->to_host_buf is pruged by usbd_gs_can_purge_to_host_buf() during
-	 * USBD_GS_CAN_DeInit().
-	 */
-	was_irq_enabled = disable_irq();
-	if (hcan->to_host_buf) {
-		list_add_tail(&hcan->to_host_buf->list, &hcan->list_frame_pool);
-		hcan->to_host_buf = NULL;
-	}
+	/* can't fail: not suspended, checked above with interrupts off */
+	USBD_GS_CAN_SendFrame(pdev, frame_object);
 	restore_irq(was_irq_enabled);
 }
 
