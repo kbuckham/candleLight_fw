@@ -86,6 +86,13 @@ Flashing other firmware afterwards does **not** undo it; only CubeProgrammer doe
 
 There is no build that leaves the BOOT0 pin active: without the option bytes, the watchdog would reset into the ROM bootloader, and quick replugs would too.
 
+## Download
+Released builds are on the [Releases page](https://github.com/kbuckham/candleLight_fw/releases): `applocation_g431_fw.bin` plus `SHA256SUMS`. Check the file with `sha256sum -c SHA256SUMS`, then flash it as below. A release marked **pre-release** is for testing only.
+
+Every push to this branch is also built by GitHub Actions (workflow "AppLocation G431", which also runs the host tests). The build is attached to the run, under Actions; downloading it needs a GitHub login, and it expires after 90 days.
+
+To publish a release, push a tag `vX.Y.Z` (or `vX.Y.Z-rcN` for a pre-release) on this branch; the workflow builds it and creates the release.
+
 ## Build
 ```shell
 cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi-gcc.cmake
@@ -110,6 +117,12 @@ Options (add to the `cmake` line):
    dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D build/applocation_g431_fw.bin
    ```
 3. Remove the BOOT0 jumper. Plug in again. The device should appear as "AppLocation G431 gs_usb".
+
+**Updating a board that already runs this firmware:** the BOOT0 jumper no longer works (see above). Detach to the ROM bootloader over USB instead, then flash as in step 2:
+```shell
+dfu-util -d 1d50:606f -e
+dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D applocation_g431_fw.bin
+```
 
 ## Known limits
 - Not tested on hardware yet.

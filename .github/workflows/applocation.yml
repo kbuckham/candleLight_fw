@@ -1,0 +1,87 @@
+name: AppLocation G431
+
+# Builds applocation_g431_fw.bin and runs the host tests on every push and
+# pull request. A pushed tag v* also publishes a GitHub Release with the
+# firmware and its SHA-256 checksum; a tag with a "-" (e.g. v1.0.0-rc1) is
+# marked as a pre-release.
+
+on:
+  push:
+    branches: [ applocation-g431 ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ applocation-g431 ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Install required tools
+      run: |
+        sudo apt-get update
+        DEBIAN_FRONTEND='noninteractive' sudo apt-get install -o APT::Install-Suggests=false -qy \
+          cmake gcc gcc-arm-none-eabi git make
+
+    - name: Checkout repository
+      uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
+
+    - name: Host test, HSI16 trim
+      run: tests/hsi_trim/run.sh
+
+    - name: Host test, CAN bus-off recovery
+      run: tests/can_recovery/run.sh
+
+    - name: Build
+      run: |
+        arm-none-eabi-gcc --version | head -1
+        cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi-gcc.cmake -B build
+        make -C build applocation_g431_fw
+        mkdir out
+        cp build/applocation_g431_fw.bin out/
+        cd out && sha256sum applocation_g431_fw.bin > SHA256SUMS && cat SHA256SUMS
+
+    - name: Upload build
+      uses: actions/upload-artifact@v4
+      with:
+        name: applocation_g431_fw-${{ github.sha }}
+        path: out/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - name: Download build
+      uses: actions/download-artifact@v4
+      with:
+        name: applocation_g431_fw-${{ github.sha }}
+        path: out
+
+    - name: Create release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        prerelease=""
+        case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+        cat > notes.md <<EOF
+        Firmware for STM32G431 USB-CAN adapters wired like the MKS CANable V2.0 (gs_usb, USB ID 1d50:606f).
+
+        **Read [doc/applocation_g431.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/doc/applocation_g431.md) before flashing.** On its first start the firmware sets the chip's option bytes so the BOOT0 pin no longer starts the ROM bootloader; recovering a board with broken firmware then needs SWD (ST-Link).
+
+        Files: \`applocation_g431_fw.bin\` (flash at 0x08000000 with dfu-util) and \`SHA256SUMS\`.
+        EOF
+        gh release create "$TAG" out/applocation_g431_fw.bin out/SHA256SUMS \
+          --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file notes.md $prerelease
