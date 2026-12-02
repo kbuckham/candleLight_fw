@@ -473,7 +473,16 @@ THE SOFTWARE.
 	#define USBD_MANUFACTURER_STRING "AppLocation"
 	#define DFU_INTERFACE_STRING_FS	 "AppLocation G431 firmware upgrade interface"
 
+	/*
+	 * cmake -DAPPLOCATION_BENCH_80MHZ=ON (bench only, see device_g4.c):
+	 * SYSCLK 80 MHz, so a manual HSITRIM sweep across a calibration
+	 * boundary (HSI16 4-8% fast) can't push the core past its rating.
+	 */
+	#ifdef APPLOCATION_BENCH_80MHZ
+	#define TIM2_CLOCK_SPEED		 80000000
+	#else
 	#define TIM2_CLOCK_SPEED		 160000000
+	#endif
 
 	#define CAN_INTERFACE			 FDCAN1
 	#define CAN_CLOCK_SPEED			 80000000

@@ -90,10 +90,22 @@ void device_sysclock_config(void)
 		.PLL.PLLState = RCC_PLL_ON,
 		.PLL.PLLSource = RCC_PLLSOURCE_HSI,
 		.PLL.PLLM = RCC_PLLM_DIV1,
+#ifdef APPLOCATION_BENCH_80MHZ
+		/*
+		 * Bench only: VCO 160 MHz, SYSCLK and FDCAN 80 MHz. With HSI16
+		 * up to ~9% fast (factory error plus a calibration boundary)
+		 * everything stays within its rating (SYSCLK 170, VCO 344 MHz).
+		 */
+		.PLL.PLLN = 10,
+		.PLL.PLLP = RCC_PLLP_DIV2,
+		.PLL.PLLQ = RCC_PLLQ_DIV2,
+		.PLL.PLLR = RCC_PLLR_DIV2,
+#else
 		.PLL.PLLN = 20,
 		.PLL.PLLP = RCC_PLLP_DIV2,
 		.PLL.PLLQ = RCC_PLLQ_DIV4,
 		.PLL.PLLR = RCC_PLLR_DIV2,
+#endif
 	};
 	HAL_RCC_OscConfig(&RCC_OscInitStruct);
 

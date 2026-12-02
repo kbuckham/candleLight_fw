@@ -437,6 +437,7 @@ function(add_g0b1_target TGTNAME)
 endfunction()
 
 option(APPLOCATION_HSI_TRIM "G431 targets: trim HSI16 against USB SOF (OFF: factory trim, for a baseline)" ON)
+option(APPLOCATION_BENCH_80MHZ "G431 targets, bench only: SYSCLK 80 MHz and no HSI16 trim, for a manual HSITRIM sweep" OFF)
 
 function(add_g431_target TGTNAME)
 	add_target_common(${TGTNAME} STM32G431X8)
@@ -450,6 +451,9 @@ function(add_g431_target TGTNAME)
 	target_link_libraries(${TGTNAME}_fw PRIVATE STM32_HAL_STM32G431xx STM32_USB_Device_Library_STM32G431xx)
 	if (NOT APPLOCATION_HSI_TRIM)
 		target_compile_definitions(${TGTNAME}_fw PRIVATE APPLOCATION_NO_HSI_TRIM)
+	endif()
+	if (APPLOCATION_BENCH_80MHZ)
+		target_compile_definitions(${TGTNAME}_fw PRIVATE APPLOCATION_BENCH_80MHZ APPLOCATION_NO_HSI_TRIM)
 	endif()
 endfunction()
 
