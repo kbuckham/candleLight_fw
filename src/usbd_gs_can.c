@@ -1111,16 +1111,32 @@ void USBD_GS_CAN_EndpointHaltCleared(USBD_HandleTypeDef *pdev, uint8_t __maybe_u
 		struct gs_host_frame_object *frame_object = hcan->to_host_buf;
 
 		if (frame_object) {
-			bool delivered = false;
-# if defined(USB)
 			PCD_HandleTypeDef *hpcd = pdev->pData;
 			const uint8_t epnum = GSUSB_ENDPOINT_IN & 0x7FU;
-			const PCD_EPTypeDef *ep = &hpcd->IN_ep[epnum];
+			PCD_EPTypeDef *ep = &hpcd->IN_ep[epnum];
+
+			/*
+			 * A packet already on the wire when the HAL wrote NAK still
+			 * completes. Give it time (a 64 byte full-speed packet takes
+			 * well under 100 us) before looking at the completion flag.
+			 */
+			const uint32_t start = timer_get();
+			while (timer_get() - start < 100) {
+			}
 
 			/* xfer_len still includes the packet just sent */
-			delivered = (PCD_GET_ENDPOINT(hpcd->Instance, epnum) & USB_EP_CTR_TX) &&
-						ep->xfer_len <= PCD_GET_EP_TX_CNT(hpcd->Instance, epnum);
-# endif
+			const bool delivered =
+				(PCD_GET_ENDPOINT(hpcd->Instance, epnum) & USBD_GS_CAN_EP_CTR_TX) &&
+				ep->xfer_len <= PCD_GET_EP_TX_CNT(hpcd->Instance, epnum);
+
+			/*
+			 * Make the HAL treat a pending completion as the end of the
+			 * transfer: otherwise, after a first packet of a multi-packet
+			 * frame, it would arm the rest of a frame we no longer own.
+			 * DataIn then finds to_host_buf NULL and does nothing.
+			 */
+			ep->xfer_len = 0;
+
 			hcan->to_host_buf = NULL;
 			if (delivered) {
 				list_add_tail(&frame_object->list, &hcan->list_frame_pool);

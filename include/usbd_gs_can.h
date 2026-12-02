@@ -56,6 +56,13 @@ extern USBD_ClassTypeDef USBD_GS_CAN;
 #define GS_HOST_FRAME_SIZE struct_size((struct gs_host_frame *)NULL, classic_can_ts, 1)
 #endif
 
+// "Transfer complete" bit of an IN endpoint register (USB FS peripheral)
+#if defined(USB)
+#define USBD_GS_CAN_EP_CTR_TX USB_EP_CTR_TX
+#elif defined(USB_DRD_FS)
+#define USBD_GS_CAN_EP_CTR_TX USB_EP_VTTX
+#endif
+
 // Is the OUT endpoint double-buffered? Not on the G4, see usbd_conf.c.
 #if (defined(USB) || defined(USB_DRD_FS)) && !defined(STM32G4)
 #define USBD_GS_CAN_OUT_DOUBLE_BUFFERED 1

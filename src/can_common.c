@@ -522,9 +522,9 @@ static void can_queue_status_frame(USBD_GS_CAN_HandleTypeDef *hcan,
 	restore_irq(was_irq_enabled);
 }
 
-static void can_handle_bus_error(USBD_GS_CAN_HandleTypeDef *hcan, const struct can_channel *channel)
+static void can_handle_bus_error(USBD_GS_CAN_HandleTypeDef *hcan, const struct can_channel *channel,
+								 uint32_t session)
 {
-	const uint32_t session = channel->session;
 	struct gs_host_frame_object *frame_object = gs_host_frame_object_get_locked(hcan);
 	if (!frame_object)
 		return;
@@ -563,9 +563,9 @@ void can_schedule_bus_off_recovery(struct can_channel *channel, const uint32_t d
 		channel->bus_off_restart++;
 }
 
-static void can_handle_state_change(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
+static void can_handle_state_change(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel,
+								 uint32_t session)
 {
-	const uint32_t session = channel->session;
 	struct gs_host_frame_object *frame_object = gs_host_frame_object_get_locked(hcan);
 	if (!frame_object)
 		return;
@@ -602,9 +602,9 @@ static bool can_state_change_pending(struct can_channel *channel)
 	return true;
 }
 
-static void can_handle_bus_off_recovery(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
+static void can_handle_bus_off_recovery(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel,
+								 uint32_t session)
 {
-	const uint32_t session = channel->session;
 	can_drv_handle_bus_off_recovery(channel);
 
 	channel->bus_off_restart = CAN_CHANNEL_BUS_OFF_RESTART_DISABLED;
@@ -637,6 +637,9 @@ static bool can_bus_off_recovery_pending(const struct can_channel *channel)
 // to report even if multiple pass by.
 void CAN_HandleError(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 {
+	/* before any check, so a stop by the USB interrupt after it is caught */
+	const uint32_t session = channel->session;
+
 	if (can_is_rx_pending(channel)) {
 		return;
 	}
@@ -644,9 +647,9 @@ void CAN_HandleError(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 	can_drv_read_reg_status(channel);
 
 	if (can_state_change_pending(channel)) {
-		can_handle_state_change(hcan, channel);
+		can_handle_state_change(hcan, channel, session);
 	} else if (can_bus_error_pending(channel)) {
-		can_handle_bus_error(hcan, channel);
+		can_handle_bus_error(hcan, channel, session);
 	} else if (can_bus_off_recovery_pending(channel)) {
 #ifdef CONFIG_M_CAN
 		/*
@@ -658,7 +661,7 @@ void CAN_HandleError(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 		 */
 		usbd_gs_can_irq_mask();
 		if (can_is_enabled(channel) && can_bus_off_recovery_pending(channel)) {
-			can_handle_bus_off_recovery(hcan, channel);
+			can_handle_bus_off_recovery(hcan, channel, session);
 		}
 		usbd_gs_can_irq_unmask();
 #else
@@ -667,7 +670,7 @@ void CAN_HandleError(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 		 * here would make a stuck bus also hang USB. Keep upstream
 		 * behaviour.
 		 */
-		can_handle_bus_off_recovery(hcan, channel);
+		can_handle_bus_off_recovery(hcan, channel, session);
 #endif
 	}
 }
