@@ -38,6 +38,8 @@ struct hsi_trim_status {
 	int32_t err_ppm;       /* last measured HSI16 error, + = fast */
 	int32_t step_ppm;      /* estimated effect of one trim step */
 	uint32_t adjustments;  /* trim changes since start */
+	uint32_t undone;       /* steps undone (calibration discontinuity) */
+	uint32_t measured_tick; /* HAL tick of the last measurement */
 };
 
 #ifdef CONFIG_HSI_TRIM

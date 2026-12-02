@@ -38,12 +38,32 @@ USB_TypeDef sim_usb;
 static double ticks;          /* TIM2 ticks: us of HSI16 time */
 static double e0, step_true;  /* HSI16 error at trim 64, error per trim unit (fractions) */
 static double drift;          /* HSI16 drift per second of true time (fraction) */
+static int factory_cal;       /* HSICAL at HSITRIM 64 */
+static double jump;           /* step reversal at a multiple of 64 (fraction) */
+static int cal_visible;       /* 0: HSICAL readback doesn't change (worst case) */
+
+static int code(int trim) { return factory_cal + trim - 64; }
+
+void sim_trim_write(uint32_t trim)
+{
+	const int cal = cal_visible ? code((int)trim) : code(64);
+	RCC->ICSCR = (trim << 24) | ((uint32_t)(cal & 0xff) << 16);
+}
 
 uint32_t timer_get(void) { return (uint32_t)ticks; }
 uint32_t HAL_GetTick(void) { return (uint32_t)(ticks / 1000.0); }
 
 static int trim(void) { return (RCC->ICSCR >> 24) & 0x7f; }
-static double freq(double t) { return 1.0 + e0 + drift * t / 1e6 + (trim() - 64) * step_true; }
+static int block(int c) { return c >= 0 ? c / 64 : -1 - (-c - 1) / 64; }
+
+/* linear steps, plus a reversal of "jump" each time the code crosses a multiple of 64 */
+static double freq(double t)
+{
+	const double sign = step_true >= 0 ? 1.0 : -1.0;
+	const int crossings = block(code(trim())) - block(code(64));
+
+	return 1.0 + e0 + drift * t / 1e6 + (trim() - 64) * step_true - sign * jump * crossings;
+}
 
 static double uniform(void) { return rand() / (double)RAND_MAX; }
 
@@ -51,6 +71,7 @@ static double uniform(void) { return rand() / (double)RAND_MAX; }
  * args: e0_ppm step_ppm jitter_us outlier_p seconds seed
  *       [drift_ppm_per_s] [burst_every_ms] [burst_us] [host_ppm] [poll_us]
  *       [gap_every_ms] [gap_ms]   (no SOFs for gap_ms, e.g. a suspend)
+ *       [factory_cal] [jump_ppm] [cal_visible]
  * Prints the final state and the worst HSI16 error (vs the true clock) over
  * the second half of the run.
  */
@@ -59,7 +80,7 @@ int main(int argc, char **argv)
 	if (argc < 7) {
 		fprintf(stderr, "usage: %s e0_ppm step_ppm jitter_us outlier_p seconds seed "
 				"[drift_ppm_per_s burst_every_ms burst_us host_ppm poll_us "
-				"gap_every_ms gap_ms]\n", argv[0]);
+				"gap_every_ms gap_ms factory_cal jump_ppm cal_visible]\n", argv[0]);
 		return 2;
 	}
 	e0 = atof(argv[1]) / 1e6;
@@ -75,8 +96,11 @@ int main(int argc, char **argv)
 	const double poll_us = argc > 11 ? atof(argv[11]) : 100;
 	const double gap_every_ms = argc > 12 ? atof(argv[12]) : 0;
 	const double gap_ms = argc > 13 ? atof(argv[13]) : 0;
+	factory_cal = argc > 14 ? atoi(argv[14]) : 100;
+	jump = (argc > 15 ? atof(argv[15]) : 60000) / 1e6;
+	cal_visible = argc > 16 ? atoi(argv[16]) : 1;
 
-	RCC->ICSCR = 64u << 24;
+	sim_trim_write(64);
 
 	const double sof_period = 1000.0 * (1.0 + host);
 	double t = 0;                 /* true time, us */
@@ -126,9 +150,29 @@ int main(int argc, char **argv)
 		}
 	}
 
+	/*
+	 * Best error reachable at the end: trims within +-8 of 64 whose
+	 * calibration code stays in the starting block of 64 (the firmware's
+	 * rules), relative to the host.
+	 */
+	const int saved = trim();
+	double best = 1e9;
+	for (int tr = 56; tr <= 72; tr++) {
+		if (block(code(tr)) != block(code(64))) {
+			continue;
+		}
+		sim_rcc.ICSCR = (uint32_t)tr << 24;
+		const double e = fabs((freq(t) * (1.0 + host) - 1.0) * 1e6);
+		if (e < best) {
+			best = e;
+		}
+	}
+	sim_rcc.ICSCR = (uint32_t)saved << 24;
+	sim_trim_write((uint32_t)saved);
+
 	struct hsi_trim_status s;
 	hsi_trim_get_status(&s);
-	printf("worst2nd=%.0f ppm trim=%d adj=%u lock=%d step=%d\n",
-		   worst, s.trim, s.adjustments, s.locked, s.step_ppm);
+	printf("worst2nd=%.0f ppm best=%.0f trim=%d adj=%u und=%u lock=%d step=%d\n",
+		   worst, best, s.trim, s.adjustments, s.undone, s.locked, s.step_ppm);
 	return 0;
 }

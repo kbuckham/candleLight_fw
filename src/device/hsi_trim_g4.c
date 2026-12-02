@@ -45,7 +45,17 @@
  * Step one trim unit at a time while the error is more than half a step, and
  * learn the size and direction of a step from what it actually did, using
  * the first pair of agreeing windows after the step. The direction is only
- * reversed when two steps in a row say so. The trim
+ * reversed when two steps in a row say so.
+ *
+ * Trim discontinuity: the datasheet gives a step of 0.2-0.4%, except where
+ * the effective calibration code (HSICAL, factory value plus HSITRIM) is a
+ * multiple of 64: there one step moves HSI16 4-8% the other way. So:
+ * - never let HSICAL leave the block of 64 it started in: after each write,
+ *   read HSICAL back and undo the step if it crossed;
+ * - as a second line of defence, undo any step whose measured effect is
+ *   implausibly large, and don't try that direction again from there;
+ * - don't act on an error so large it can't be a sane HSI16 (> MAX_ERR_PPM),
+ *   unless it is the result of our own step (then it is undone). The trim
  * stays within MAX_OFFSET units of its start value, so a bad measurement can't
  * detune the clock far.
  *
@@ -73,6 +83,8 @@
 #define STEP_MAX_PPM	   8000
 #define MAX_OFFSET		   8      /* trim units away from the start value */
 #define STEP_STALE_MS	   10000  /* learn from a step only within this time */
+#define MAX_ERR_PPM		   30000  /* +-3%: beyond this a measurement is unusable */
+#define CAL_BLOCK		   64     /* HSICAL discontinuity at multiples of this */
 
 static volatile struct {
 	uint32_t seq;
@@ -98,6 +110,9 @@ static struct {
 	int8_t last_step;
 	uint32_t step_tick;
 	uint8_t flip_votes;
+	uint8_t cal_block;          /* HSICAL / CAL_BLOCK at start */
+	uint8_t trim_min;           /* allowed HSITRIM range, narrowed when a */
+	uint8_t trim_max;           /* step turns out to be bad */
 	struct hsi_trim_status status;
 } st;
 
@@ -107,6 +122,16 @@ static struct hsi_trim_status published;
 static uint8_t hsi_trim_read(void)
 {
 	return (RCC->ICSCR & RCC_ICSCR_HSITRIM) >> RCC_ICSCR_HSITRIM_Pos;
+}
+
+static uint8_t hsi_cal_read(void)
+{
+	return (RCC->ICSCR & RCC_ICSCR_HSICAL_Msk) >> RCC_ICSCR_HSICAL_Pos;
+}
+
+static void hsi_trim_write(uint8_t trim)
+{
+	__HAL_RCC_HSI_CALIBRATIONVALUE_ADJUST((uint32_t)trim);
 }
 
 /* Called from the USB interrupt on every SOF. */
@@ -139,13 +164,35 @@ static void hsi_trim_restart(void)
 }
 
 /*
- * SOFs stopped or a window ran too long: start a new window. A pending step
- * is kept, since the trim didn't change during the gap; dropping it would
- * stop the loop from ever learning its direction if gaps are frequent.
- * It is dropped only when stale, see hsi_trim_evaluate().
+ * SOFs stopped or a window ran too long: start a new window, and measure
+ * afresh with short windows before claiming lock again (HSI16 may have
+ * drifted during the gap). A pending step is kept, since the trim didn't
+ * change during the gap; dropping it would stop the loop from ever learning
+ * its direction if gaps are frequent. It is dropped only when stale, see
+ * hsi_trim_evaluate().
  */
 static void hsi_trim_abort(void)
 {
+	hsi_trim_restart();
+	st.status.locked = false;
+}
+
+/* Undo the last step, and don't step that way from here again. */
+static void hsi_trim_undo_step(void)
+{
+	const uint8_t trim = hsi_trim_read();
+	const uint8_t back = (uint8_t)(trim - st.last_step);
+
+	hsi_trim_write(back);
+	if (st.last_step > 0) {
+		st.trim_max = back;
+	} else {
+		st.trim_min = back;
+	}
+
+	st.step_pending = false;
+	st.flip_votes = 0;
+	st.status.undone++;
 	hsi_trim_restart();
 }
 
@@ -155,12 +202,11 @@ static void hsi_trim_step(int32_t err)
 	const int8_t step = (err > 0) ? -st.direction : st.direction;
 	const int32_t trim = (int32_t)hsi_trim_read() + step;
 
-	if (trim < 0 || trim > (int32_t)(RCC_ICSCR_HSITRIM_Msk >> RCC_ICSCR_HSITRIM_Pos) ||
-		abs(trim - (int32_t)st.trim_reset) > MAX_OFFSET) {
+	if (trim < st.trim_min || trim > st.trim_max) {
 		return;
 	}
 
-	__HAL_RCC_HSI_CALIBRATIONVALUE_ADJUST((uint32_t)trim);
+	hsi_trim_write((uint8_t)trim);
 
 	st.err_before_step = err;
 	st.last_step = step;
@@ -168,38 +214,54 @@ static void hsi_trim_step(int32_t err)
 	st.step_pending = true;
 	st.status.adjustments++;
 
+	/* crossed into another block of 64 calibration codes: undo at once */
+	if (hsi_cal_read() / CAL_BLOCK != st.cal_block) {
+		hsi_trim_undo_step();
+		return;
+	}
+
 	/* the current window straddles the change, measure afresh */
 	hsi_trim_restart();
 }
 
-static void hsi_trim_learn(int32_t err_after)
+/* Returns false if the step was undone. */
+static bool hsi_trim_learn(int32_t err_after)
 {
 	/* change in error per +1 trim unit */
 	const int32_t effect = (err_after - st.err_before_step) * st.last_step;
 	const int32_t size = abs(effect);
 	const int8_t direction = (effect > 0) ? 1 : -1;
 
+	if (size > STEP_MAX_PPM) {
+		/* far more than a normal step: a discontinuity, undo it */
+		hsi_trim_undo_step();
+		return false;
+	}
+
 	st.step_pending = false;
 
-	if (size < STEP_MIN_PPM || size > STEP_MAX_PPM) {
+	if (size < STEP_MIN_PPM) {
 		st.flip_votes = 0;
-		return; /* implausible, probably a disturbed measurement */
+		return true; /* too small to learn from, probably disturbed */
 	}
 
 	if (direction != st.direction) {
 		if (++st.flip_votes < 2) {
-			return; /* reverse only if the next step agrees */
+			return true; /* reverse only if the next step agrees */
 		}
 		st.direction = direction;
 	}
 	st.flip_votes = 0;
 	st.status.step_ppm = (st.status.step_ppm + size) / 2;
+
+	return true;
 }
 
 static void hsi_trim_evaluate(int32_t err)
 {
 	st.status.err_ppm = err;
 	st.status.valid = true;
+	st.status.measured_tick = HAL_GetTick();
 
 	if (!st.have_prev || abs(err - st.prev_err) > AGREE_PPM) {
 		st.prev_err = err;
@@ -218,8 +280,14 @@ static void hsi_trim_evaluate(int32_t err)
 		st.step_pending = false;
 		st.flip_votes = 0;
 	}
-	if (st.step_pending) {
-		hsi_trim_learn(avg);
+	if (st.step_pending && !hsi_trim_learn(avg)) {
+		st.status.locked = false;
+		return; /* step undone, measure again */
+	}
+
+	if (abs(avg) > MAX_ERR_PPM) {
+		st.status.locked = false;
+		return; /* not a sane HSI16 error: don't act on it */
 	}
 
 	if (abs(avg) <= st.status.step_ppm / 2 + MARGIN_PPM) {
@@ -240,6 +308,9 @@ void hsi_trim_poll(void)
 		st.direction = 1;
 		st.trim_reset = hsi_trim_read();
 		st.status.trim_reset = st.trim_reset;
+		st.cal_block = hsi_cal_read() / CAL_BLOCK;
+		st.trim_min = (st.trim_reset > MAX_OFFSET) ? st.trim_reset - MAX_OFFSET : 0;
+		st.trim_max = (st.trim_reset + MAX_OFFSET < 127) ? st.trim_reset + MAX_OFFSET : 127;
 		st.status.step_ppm = STEP_INIT_PPM;
 		st.seen_tick = now;
 		hsi_trim_publish();

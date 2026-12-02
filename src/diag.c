@@ -24,13 +24,15 @@
  */
 
 /*
- * Example: "ovf=0 up=1234s trim=66/64 err=+812 step=3100 lock=1 adj=2 rst=PIN,SFT"
+ * Example: "ovf=0 up=1234s trim=66/64 err=+812@0s step=3100 lock=1 adj=2 und=0 rst=PIN,SFT"
  *
  * rst:  reset cause(s) of this boot (SFT alone = fault reset)
  * up:   seconds since boot
- * trim: HSITRIM now / at start; err: last HSI16 error in ppm (+ = fast);
+ * trim: HSITRIM now / at start; err: last HSI16 error in ppm (+ = fast)
+ *       and how many seconds ago it was measured;
  * step: learned ppm per trim unit; lock: error within the dead band;
- * adj:  trim changes since boot
+ * adj:  trim changes since boot; und: of those, undone (calibration
+ *       discontinuity)
  * ovf:  CAN RX FIFO overflows since boot (all channels)
  */
 
@@ -145,6 +147,9 @@ void diag_format(char *buf, size_t size, const USBD_GS_CAN_HandleTypeDef *hcan)
 	out_str(&o, " err=");
 	if (trim.valid) {
 		out_int(&o, trim.err_ppm, true);
+		out_str(&o, "@");
+		out_int(&o, (int32_t)((HAL_GetTick() - trim.measured_tick) / 1000), false);
+		out_str(&o, "s");
 	} else {
 		out_str(&o, "?");
 	}
@@ -154,6 +159,8 @@ void diag_format(char *buf, size_t size, const USBD_GS_CAN_HandleTypeDef *hcan)
 	out_int(&o, trim.locked, false);
 	out_str(&o, " adj=");
 	out_int(&o, (int32_t)trim.adjustments, false);
+	out_str(&o, " und=");
+	out_int(&o, (int32_t)trim.undone, false);
 	out_str(&o, " ");
 	out_reset_flags(&o, device_reset_flags());
 }
