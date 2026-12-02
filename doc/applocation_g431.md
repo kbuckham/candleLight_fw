@@ -131,7 +131,7 @@ Only the release build is called `applocation_g431_fw.bin`. With any option abov
    ```
 3. Remove the BOOT0 jumper. Plug in again. The device should appear as "AppLocation G431 gs_usb".
 
-**A board running other candleLight firmware with a DFU interface** (e.g. Elmue's CANable 2.5) needs no jumper: `dfu-util -d 1d50:606f -e` puts it in the ROM bootloader, then back up and flash as above. If several adapters are plugged in, pick one with `-p <usb path>` or `-S <serial>` (`dfu-util -l` lists them).
+**A board running other candleLight firmware with a DFU interface** (e.g. Elmue's CANable 2.5) may need no jumper: `dfu-util -d 1d50:606f -e` puts it in the ROM bootloader, then back up and flash as above. **Not every build can do this on a G431:** some jump to the bootloader only on the chips they were written for, and just restart instead. One example is the CANable2-MKS build from candleLight PR #176. On those, use the jumper. **Don't put such firmware on a board that has run this one.** That board then ignores the jumper (see "BOOT0 option bytes"), so only SWD can recover it. Set `nSWBOOT0 = 1` from the ROM bootloader first. If several adapters are plugged in, pick one with `-p <usb path>` or `-S <serial>` (`dfu-util -l` lists them).
 
 **Updating a board that already runs this firmware:** the BOOT0 jumper no longer works (see above). Detach to the ROM bootloader over USB instead, then flash as in step 2:
 ```shell
