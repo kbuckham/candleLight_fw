@@ -15,7 +15,7 @@ Two builds:
 | `applocation_g431_fw.bin` | Sets the option bytes once, so PB8 no longer selects the bootloader | Quick replugs or resets landing in the ROM bootloader are a problem, and SWD recovery is acceptable |
 | `applocation_g431_bootpin_fw.bin` | Leaves the option bytes alone; BOOT0 jumper/pads still work | Default for units you can't reach with an ST-Link |
 
-Both builds turn on the watchdog and fault reset at run time, **only** if the option bytes already make a reset boot the firmware. Otherwise a reset while powered would land in the ROM bootloader, which is no better than a hang. So the `bootpin` build gets them only on a board that was set up earlier.
+Both builds turn on the watchdog and fault reset at run time, **only** if the option bytes this boot runs with make a reset boot the firmware. Otherwise a reset while powered would land in the ROM bootloader, which is no better than a hang. So the `bootpin` build gets them only on a board whose option bytes were set earlier (by the `applocation_g431` build or CubeProgrammer); on such a board the BOOT0 jumper doesn't work anyway.
 
 ## What's in it
 Based on upstream candleLight `master` (3e0a95d, 2026-11-25). Compared with the `CANable2_MKS_fw.bin` build from PR #176, it adds:
@@ -32,7 +32,8 @@ Based on upstream candleLight `master` (3e0a95d, 2026-11-25). Compared with the 
 | STM32G4 support: ST HAL v1.2.7, CMSIS device v1.2.6, clock setup and FDCAN pins taken from PR #176 | Upstream has no G4 support |
 | HSI16 (the CAN clock) trimmed against the USB start-of-frame | No crystal: untrimmed HSI16 is about ±1% off, too much for some buses |
 | Watchdog (about 1 s) and a reset instead of a hang on a fault, when a reset is safe (see above) | Any lock-up recovers by itself |
-| Smaller fixes: vector table set after a ROM "leave DFU" jump; TSEG1 of 256 no longer truncated; bus-off recovery can't race a host close; AHB clock settles 1 µs at /2 before going to 160 MHz | From the second review |
+| Smaller fixes: vector table set after a ROM "leave DFU" jump; TSEG1 of 256 no longer truncated; AHB clock settles 1 µs at /2 before going to 160 MHz; frames from the host with a DLC above 15 are dropped | From the reviews |
+| Bus-off and error state can't be committed, or a recovery restart the controller, after the host closed the channel or USB suspended it; a status frame that found no free buffer is sent later instead of lost, and the recovery doesn't wait for it | A stale bus-off recovery could put a closed channel back on the bus (ACKing) before the host reopened it |
 | RX FIFO overflow reported to the host (`GS_CAN_FLAG_OVERFLOW`) | Lost frames are visible: Linux counts them, Nightrider warns |
 | Diagnostics string (USB string index 0xE1) | Reset cause, clock trim and error, overflows, uptime for bench tests |
 
@@ -51,7 +52,10 @@ The USB ID stays 1d50:606f, so Linux `gs_usb`, WinUSB and Nightrider see it as a
   - It needs two measurement windows in a row to agree before it changes anything.
   - It learns the size of a trim step from what each change did, using two agreeing windows. It reverses its step direction only when two steps in a row say so.
   - It stays within ±8 steps of the start value.
-  - **Calibration discontinuity:** the datasheet's trim step is 0.2–0.4%, except where the calibration code (`HSICAL`, factory value plus trim) is a multiple of 64. There, one step moves HSI16 4–8% the other way. The trim never leaves the block of 64 codes it started in: it doesn't take a step that would cross (`HSICAL` follows the trim one for one), reads `HSICAL` back after each step, and undoes a step that crossed anyway. As fallbacks, it undoes any step whose measured effect is implausibly large, and returns to the start trim if it ever measures more than ±3% after moving the trim. A unit whose factory code sits near a boundary may therefore only be partly corrected; the diagnostics then show `lock=0`, `und=1`.
+  - **Calibration discontinuity:** the datasheet's trim step is 0.2–0.4%, except where the calibration code (`HSICAL`, factory value plus trim) is a multiple of 64. There, one step moves HSI16 4–8% the other way. The trim never leaves the block of 64 codes it started in: it doesn't take a step that would cross (`HSICAL` follows the trim one for one, RM0440).
+  - **Readback check:** after each step it reads `HSICAL` back. If it isn't exactly the expected value, the boundary prediction can't be trusted: it undoes the step and stops adjusting until the next boot (`lock=hold` in the diagnostics). This is not expected on real chips; if the bench shows it, `HSICAL` doesn't behave as RM0440 says.
+  - As fallbacks, it undoes any step whose measured effect is implausibly large, and returns to the start trim if it ever measures more than ±3% after moving the trim.
+  - A unit whose factory code sits near a boundary may only be partly corrected; the diagnostics then show `lock=0` and `bnd` above 0.
   - Errors beyond ±3% are treated as bad measurements and never acted on.
   - **Baseline build without the trim:** `cmake ... -DAPPLOCATION_HSI_TRIM=OFF`. HSI16 stays at the factory trim; the diagnostics show `trim=off`. Use it to test USB behaviour separately from the clock.
   - After a gap in USB frames it measures afresh with short windows before claiming lock again.
@@ -59,7 +63,7 @@ The USB ID stays 1d50:606f, so Linux `gs_usb`, WinUSB and Nightrider see it as a
   - The remaining error is at most half a trim step plus 0.03%, plus the host's own SOF error. That's about 0.18% if a step is 0.3%. If the real step is 0.5% or more, the margin to the bus's ±0.31% is too thin. The step size isn't confirmed on hardware yet; the diagnostics string shows the learned value.
   - The trim stays within ±8 steps of the start value. A unit further off than that stays off; the diagnostics then show `lock=0`.
   - It only works while USB is active and configured. When suspended, it keeps the last trim.
-  - The host simulation `tests/hsi_trim/run.sh` (exits 1 on failure) covers several cases: wrong guesses of the step direction and size, jitter and outliers, bursts where the USB interrupt is busy, drift, a host SOF that is off, slow main-loop polling, and the ±8-step limit.
+  - The host simulation `tests/hsi_trim/run.sh` (exits 1 on failure) covers several cases: wrong guesses of the step direction and size, jitter and outliers, bursts where the USB interrupt is busy, drift, a host SOF that is off, slow main-loop polling, the ±8-step limit, calibration boundaries near the factory code, `HSICAL` not following the trim, and SOF gaps (also that the diagnostics drop `lock` during a gap).
   - It does not model trim steps that are uneven or don't increase steadily with the trim value, PLL settling, CAN frames in flight during a change, or USB suspend/replug. Those need the bench.
 
 ## BOOT0 option bytes (`applocation_g431` only): read before flashing
@@ -91,6 +95,9 @@ cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi-gcc.cmake
 make -C build applocation_g431_fw applocation_g431_bootpin_fw
 # results: build/applocation_g431_fw.bin, build/applocation_g431_bootpin_fw.bin
 ```
+Options (add to the `cmake` line):
+- `-DAPPLOCATION_HSI_TRIM=OFF`: factory HSI16 trim, for a baseline.
+- `-DAPPLOCATION_BENCH_80MHZ=ON`: **bench only.** SYSCLK 80 MHz and no trim, for sweeping `HSITRIM` by hand. Across a calibration boundary HSI16 can run 4–8% fast, which at the normal 160 MHz would take the core past its 170 MHz rating. CAN bit rates are unchanged (FDCAN still runs at 80 MHz); CAN timestamps are unaffected.
 
 ## Flash
 1. **Back up first,** with the board in the ROM bootloader (BOOT0 jumper/pads fitted while plugging in). This only works if readout protection is off:
@@ -106,13 +113,16 @@ make -C build applocation_g431_fw applocation_g431_bootpin_fw
 ## Known limits
 - Not tested on hardware yet.
 - No crystal: the CAN clock depends on the HSI16 trim, which is not yet verified on hardware.
-- The **`bootpin` build** has no watchdog and no fault reset. With the BOOT0 pin active, a reset while powered would probably land in the ROM bootloader, because the transceiver holds PB8/BOOT0 high, so a lock-up there still needs a replug.
+- The **`bootpin` build** on a board whose option bytes were never set has no watchdog and no fault reset. With the BOOT0 pin active, a reset while powered would probably land in the ROM bootloader, because the transceiver holds PB8/BOOT0 high, so a lock-up there still needs a replug.
 - After a debugger has been attached, the fault handler may stop at a breakpoint instead of resetting until the next power-off. This only affects bench units.
 - USB suspend/resume:
   - On suspend, CAN goes off the bus and the queues are kept. On resume (same session), channels that were running restart with the same settings, queued frames are sent and echoes delivered. The host isn't told about the pause; a bus-off state is cleared.
   - Frames already handed to the CAN controller (and echoed, as candleLight always does) when the suspend came may not reach the bus.
 - A USB reset stops all channels and drops their queues. The host has to open them again.
-- Host clears ENDPOINT_HALT on the IN endpoint while an FD frame is half sent: the whole frame is sent again. That is right for a host that cancelled its pending transfers first (as libusb and WinUSB usage expects); otherwise one frame is misaligned. A completion arriving more than 100 µs after the request can give one duplicate frame.
+- Host clears ENDPOINT_HALT:
+  - on the IN endpoint while an FD frame is half sent: the whole frame is sent again. That is right for a host that cancelled its pending transfers first (as libusb and WinUSB usage expects); otherwise one frame is misaligned. A completion arriving more than 100 µs after the request can give one duplicate frame. A frame from a channel the host closed since is dropped, not sent again.
+  - on the OUT endpoint: a frame the host finished writing is kept and sent; the first half of an FD frame whose second half the host cancelled is dropped.
+- If no frame buffer is free when the CAN state changes, the status frame is sent later and reports the state at that time. In that case the host can miss a short-lived state (e.g. see "restarted" without the bus-off before it).
 - The USB OUT endpoint is single-buffered on the G4. PR #176 reported errors with double buffering, and that hasn't been retested.
 - Other boards (F0/F4, bxCAN): bus-off recovery is not protected against a host closing the channel at the same moment (the M_CAN boards are); masking USB there would let a stuck bus hang USB, because bxCAN start waits without a timeout.
 - Other boards (F0/F4, bxCAN) keep upstream's suspend behaviour (CAN off and queues purged, no restart), since bxCAN start waits without a timeout and would hang the USB interrupt on a stuck bus.
@@ -124,17 +134,17 @@ python3 -c "import usb.core,usb.util; d=usb.core.find(idVendor=0x1d50,idProduct=
 ```
 Example:
 ```
-ovf=0 up=1234s trim=66/64 cal=98 err=+812@0s step=3100 lock=1 adj=2 und=0 rst=PIN,SFT
+ovf=0 up=1234s trim=66/64 cal=98 err=+812@0s step=3100 lock=1 adj=2 bnd=0 rst=PIN,SFT
 ```
 | Field | Meaning |
 |---|---|
 | `rst` | Reset cause of this boot. IWDG = watchdog; BOR = power-on; OBL = option-byte reload. SFT alone is a fault reset *or* a reset requested over USB (DFU detach also resets) |
 | `up` | Seconds since boot |
-| `trim` | HSITRIM now / at start (`off` in the trim-off build) |
+| `trim` | HSITRIM now / at start (`off` in the trim-off and bench builds) |
 | `cal` | HSICAL: factory calibration plus trim. The discontinuity is where this crosses a multiple of 64 |
 | `err` | Last measured HSI16 error in ppm (+ = fast), and how many seconds ago |
-| `step` | Learned ppm per trim step |
-| `lock` | 1 = error within the dead band |
+| `step` | Learned ppm per trim step. With `~` in front: not learned yet, this is the starting guess |
+| `lock` | 1 = error within the dead band. `hold` = adjusting stopped because `HSICAL` didn't follow a trim write |
 | `adj` | Number of trim changes since boot |
-| `und` | Trim changes undone because of the calibration discontinuity |
+| `bnd` | Steps refused or undone at a calibration boundary (multiple of 64). Above 0 means the factory code is near one |
 | `ovf` | CAN RX FIFO overflows since boot |
