@@ -486,7 +486,6 @@ set(TGTG0B1_LIST
 )
 set(TGTG431_LIST
 	"applocation_g431"
-	"applocation_g431_bootpin"
 )
 
 foreach (TGTNAME IN LISTS TGTF042_LIST)

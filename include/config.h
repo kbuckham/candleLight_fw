@@ -460,14 +460,11 @@ THE SOFTWARE.
 
 /*************** STM32G431 ***************/
 
-#elif defined(BOARD_applocation_g431) || defined(BOARD_applocation_g431_bootpin)
+#elif defined(BOARD_applocation_g431)
 	/*
 	 * AppLocation build for STM32G431 boards wired like the Makerbase
 	 * MKS CANable V2.0, e.g. the MKS board itself and the LC Technology
 	 * LC_CANABLE_V2.1 (STM32G431C8, no crystal).
-	 *
-	 * applocation_g431:         sets the BOOT0 option bytes at first start
-	 * applocation_g431_bootpin: leaves them alone (BOOT0 pin/jumper works)
 	 */
 	#define USBD_PRODUCT_STRING_FS	 "AppLocation G431 gs_usb"
 	#define USBD_MANUFACTURER_STRING "AppLocation"
@@ -493,15 +490,14 @@ THE SOFTWARE.
 	 * The board has no BOOT0 pin of its own: PB8 is both BOOT0 and FDCAN1_RX.
 	 * Make the chip ignore the pin, see device_g4.c.
 	 */
-	#if defined(BOARD_applocation_g431)
 	#define CONFIG_BOOT0_FROM_OPTION_BYTES 1
-	#endif
 
 	/*
-	 * Both builds: enabled at run time only if the option bytes make a
-	 * reset boot this firmware (device_reset_is_safe()). With the BOOT0
-	 * pin active, a reset while powered would likely start the ROM
-	 * bootloader, which is no better than the hang it replaces.
+	 * Enabled at run time only if the option bytes make a reset boot this
+	 * firmware (device_reset_is_safe()), i.e. not while setting them was
+	 * refused or failed. With the BOOT0 pin active, a reset while powered
+	 * would likely start the ROM bootloader, which is no better than the
+	 * hang it replaces.
 	 */
 	#define CONFIG_WATCHDOG			 1 /* src/watchdog.c */
 	#define CONFIG_RESET_ON_FAULT	 1 /* src/interrupts.c */

@@ -8,14 +8,9 @@ This is an AppLocation build. It is not made or supported by Makerbase, LC Techn
 
 **Status:** builds; **not yet tested on hardware.**
 
-Two builds:
+One build, `applocation_g431_fw.bin`. At first start it sets the option bytes so that PB8 (BOOT0, shared with CAN RX) no longer selects the ROM bootloader; see "BOOT0 option bytes" below. After that every reset boots this firmware, so a watchdog or fault reset brings the adapter back by itself.
 
-| Target / file | BOOT0 | Use when |
-|---|---|---|
-| `applocation_g431_fw.bin` | Sets the option bytes once, so PB8 no longer selects the bootloader | Quick replugs or resets landing in the ROM bootloader are a problem, and SWD recovery is acceptable |
-| `applocation_g431_bootpin_fw.bin` | Leaves the option bytes alone; BOOT0 jumper/pads still work | Default for units you can't reach with an ST-Link |
-
-Both builds turn on the watchdog and fault reset at run time, **only** if the option bytes this boot runs with make a reset boot the firmware. Otherwise a reset while powered would land in the ROM bootloader, which is no better than a hang. So the `bootpin` build gets them only on a board whose option bytes were set earlier (by the `applocation_g431` build or CubeProgrammer); on such a board the BOOT0 jumper doesn't work anyway.
+The watchdog and fault reset are turned on at run time, **only** if the option bytes this boot runs with make a reset boot the firmware. If setting them was refused or failed, a reset while powered would land in the ROM bootloader, which is no better than a hang, so they stay off.
 
 ## What's in it
 Based on upstream candleLight `master` (3e0a95d, 2026-11-25). Compared with the `CANable2_MKS_fw.bin` build from PR #176, it adds:
@@ -28,7 +23,7 @@ Based on upstream candleLight `master` (3e0a95d, 2026-11-25). Compared with the 
 | A USB reset stops CAN until the host opens it again | After a host reboot with USB power kept, the adapter no longer stays on the bus with nobody using it |
 | The host clearing an endpoint halt (e.g. WinUSB `WinUsb_ResetPipe`, `libusb_clear_halt`) no longer leaves the IN path dead | The HAL silently abandoned the frame in flight, so nothing reached the host again until replugged: the field symptom, inherited from upstream and PR #176 |
 | USB data path made safe against resets: frames to the host are taken and submitted atomically; the OUT endpoint is only armed with a buffer we own; frame buffers hold whole USB packets, and over-long transfers are dropped | Fixes ways the adapter could stop delivering frames until replugged, or corrupt memory, around USB resets and early configuration (some inherited from upstream) |
-| `applocation_g431` only: BOOT0 taken from the option bytes, set once at first start | PB8 is both BOOT0 and CAN RX. A quick replug or a reset while powered could start the ROM bootloader |
+| BOOT0 taken from the option bytes, set once at first start | PB8 is both BOOT0 and CAN RX. A quick replug or a reset while powered could start the ROM bootloader |
 | STM32G4 support: ST HAL v1.2.7, CMSIS device v1.2.6, clock setup and FDCAN pins taken from PR #176 | Upstream has no G4 support |
 | HSI16 (the CAN clock) trimmed against the USB start-of-frame | No crystal: untrimmed HSI16 is about ±1% off, too much for some buses |
 | Watchdog (about 1 s) and a reset instead of a hang on a fault, when a reset is safe (see above) | Any lock-up recovers by itself |
@@ -66,7 +61,7 @@ The USB ID stays 1d50:606f, so Linux `gs_usb`, WinUSB and Nightrider see it as a
   - The host simulation `tests/hsi_trim/run.sh` (exits 1 on failure) covers several cases: wrong guesses of the step direction and size, jitter and outliers, bursts where the USB interrupt is busy, drift, a host SOF that is off, slow main-loop polling, the ±8-step limit, calibration boundaries near the factory code, `HSICAL` not following the trim, and SOF gaps (also that the diagnostics drop `lock` during a gap).
   - It does not model trim steps that are uneven or don't increase steadily with the trim value, PLL settling, CAN frames in flight during a change, or USB suspend/replug. Those need the bench.
 
-## BOOT0 option bytes (`applocation_g431` only): read before flashing
+## BOOT0 option bytes: read before flashing
 On its first start the firmware sets `nSWBOOT0 = 0` and `nBOOT0 = 1`, then resets once.
 
 What changes after that:
@@ -85,15 +80,15 @@ It doesn't touch option bytes that aren't in a known good state:
 
 **A power cut during the write itself can leave invalid option bytes (and RDP level 1).** That's why the board test does it only on a unit with SWD attached.
 
-Flashing `applocation_g431_bootpin` afterwards does **not** undo it; only CubeProgrammer does.
+Flashing other firmware afterwards does **not** undo it; only CubeProgrammer does.
 
-To get a build without it, use `applocation_g431_bootpin`.
+There is no build that leaves the BOOT0 pin active: without the option bytes, the watchdog would reset into the ROM bootloader, and quick replugs would too.
 
 ## Build
 ```shell
 cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi-gcc.cmake
-make -C build applocation_g431_fw applocation_g431_bootpin_fw
-# results: build/applocation_g431_fw.bin, build/applocation_g431_bootpin_fw.bin
+make -C build applocation_g431_fw
+# result: build/applocation_g431_fw.bin
 ```
 Options (add to the `cmake` line):
 - `-DAPPLOCATION_HSI_TRIM=OFF`: factory HSI16 trim, for a baseline.
@@ -113,7 +108,7 @@ Options (add to the `cmake` line):
 ## Known limits
 - Not tested on hardware yet.
 - No crystal: the CAN clock depends on the HSI16 trim, which is not yet verified on hardware.
-- The **`bootpin` build** on a board whose option bytes were never set has no watchdog and no fault reset. With the BOOT0 pin active, a reset while powered would probably land in the ROM bootloader, because the transceiver holds PB8/BOOT0 high, so a lock-up there still needs a replug.
+- If the option bytes couldn't be set (read protection on, an option-byte error, or the write failed), the board has no watchdog and no fault reset. With the BOOT0 pin active, a reset while powered would probably land in the ROM bootloader, because the transceiver holds PB8/BOOT0 high, so a lock-up there still needs a replug.
 - After a debugger has been attached, the fault handler may stop at a breakpoint instead of resetting until the next power-off. This only affects bench units.
 - USB suspend/resume:
   - On suspend, CAN goes off the bus and the queues are kept. On resume (same session), channels that were running restart with the same settings, queued frames are sent and echoes delivered. The host isn't told about the pause; a bus-off state is cleared.
