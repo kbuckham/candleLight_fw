@@ -124,6 +124,7 @@ Only the release build is called `applocation_g431_fw.bin`. With any option abov
    ```shell
    dfu-util -d 0483:df11 -a 0 -s 0x08000000:65536 -U backup.bin
    ```
+   Use the board's real flash size: `dfu-util -l` shows it, e.g. `/0x08000000/32*02Kg` is 64 KB (`:65536`), `64*02Kg` is 128 KB (`:131072`). Boards sold as the same model differ: an LC_CANABLE_V2.1 here has 128 KB.
 2. Flash:
    ```shell
    dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D build/applocation_g431_fw.bin
