@@ -29,53 +29,72 @@ gcc -O2 -Wall -Werror -I "$out/inc" -o "$out/sim" \
 	"$dir/sim.c" "$root/src/device/hsi_trim_g4.c" -lm
 
 fail=0
-# run "description" limit_ppm  e0 step jitter outlier_p seconds seed [drift burst_ms burst_us host_ppm poll_us]
+# run "description" limit peak_allow  e0 step jitter outlier_p seconds seed [drift burst_ms burst_us host_ppm poll_us gap_every_ms gap_ms factory_cal jump_ppm cal_visible]
+#   limit:      worst error over the second half <= best reachable + limit
+#   peak_allow: worst error over the whole run <= initial error + peak_allow
+#               (how much worse than the start the controller may make it
+#               on the way, e.g. wrong-way steps while learning the direction)
 run() {
-	desc=$1; limit=$2; shift 2
+	desc=$1; limit=$2; peak_allow=$3; shift 3
 	res=$("$out/sim" "$@")
 	worst=$(echo "$res" | sed -n 's/^worst2nd=\([0-9]*\) .*/\1/p')
 	best=$(echo "$res" | sed -n 's/.* best=\([0-9]*\) .*/\1/p')
-	if [ "$worst" -le $((best + limit)) ]; then verdict=ok; else verdict=FAIL; fail=1; fi
-	printf '%-4s %-38s best+%-5s %s\n' "$verdict" "$desc" "$limit" "$res"
+	peak=$(echo "$res" | sed -n 's/.* peak=\([0-9]*\) .*/\1/p')
+	initial=$(echo "$res" | sed -n 's/.* initial=\([0-9]*\) .*/\1/p')
+	if [ "$worst" -le $((best + limit)) ] && [ "$peak" -le $((initial + peak_allow)) ]; then
+		verdict=ok
+	else
+		verdict=FAIL; fail=1
+	fi
+	printf '%-4s %-38s %s\n' "$verdict" "$desc" "$res"
 }
+
 # run_noadj: the trim must not be touched at all
 run_noadj() {
 	desc=$1; shift
 	res=$("$out/sim" "$@")
 	adj=$(echo "$res" | sed -n 's/.* adj=\([0-9]*\) .*/\1/p')
 	if [ "$adj" -eq 0 ]; then verdict=ok; else verdict=FAIL; fail=1; fi
-	printf '%-4s %-38s no adj     %s\n' "$verdict" "$desc" "$res"
+	printf '%-4s %-38s %s\n' "$verdict" "$desc" "$res"
 }
 
-#                                          limit   e0     step jit  outl  s  seed drift burst_ms burst_us host poll gap_every gap cal jump visible
-run "+0.9% fast, 0.3% step"                1800   9000   3000  20 0.001 30 1
-run "trim direction inverted"              1800   9000  -3000  20 0.001 60 2
-run "-1.2% slow"                           1800 -12000   3000  20 0.001 40 3
-run "residual of half a step"              1800   7500   3000  20 0.001 40 4
-run "small step (0.15%)"                   1800   9000   1500  20 0.001 60 5
-run "big step (0.5%)"                      2800   9000   5000  20 0.001 40 6
-run "200 us jitter, 1% outliers"           1800   9000   3000 200 0.01  60 7
-run "+2.8%: stops at the +-8 step clamp"   1800  28000   3000  20 0.001 60 8
-run_noadj "+4%: beyond +-3%, left alone"         40000   3000  20 0.001 60 26
-run "already accurate: within dead band"     300      0   3000  20 0.001 30 9
-run_noadj "already accurate: no change"             0   3000  20 0.001 30 9
-run "drift 20 ppm/s: dead band + 2 s lag"  1900   9000   3000  20 0.001 120 10 20
-run "EP0 bursts: 3 ms every 700 ms"        1800   9000   3000  20 0.001 60 11 0 700 3000
-run "host SOF +400 ppm off"                1800   9000   3000  20 0.001 40 12 0 0 0 400
-run "main loop polled every 5 ms"          1800   9000   3000  20 0.001 40 13 0 0 0 0 5000
-run "SOF gaps: 300 ms every 1.1 s"         1800   9000  -3000  20 0.001 90 15 0 0 0 0 100 1100 300
-run "SOF gaps + drift + inverted"          1900  -9000  -3000  50 0.005 120 16 10 0 0 0 100 2500 400
-run "long SOF gaps: 12 s every 20 s"        1800   9000  -3000  20 0.001 200 17 0 0 0 0 100 20000 12000
-# calibration code boundaries (multiples of 64), HSICAL readback working
-run "boundary just above: cal 66, slow"    1800 -12000   3000  20 0.001 60 18 0 0 0 0 100 0 0 66 60000 1
-run "boundary just below: cal 61, fast"    1800  12000  -3000  20 0.001 60 19 0 0 0 0 100 0 0 61 60000 1
-run "start on a boundary: cal 128, slow"   1800  -9000   3000  20 0.001 60 20 0 0 0 0 100 0 0 128 80000 1
-run "start on a boundary: cal 128, fast"   1800   9000   3000  20 0.001 60 21 0 0 0 0 100 0 0 128 40000 1
-# HSICAL readback not changing: only the large-step fallback protects
-run "boundary, no readback: cal 66, slow"  1800 -12000   3000  20 0.001 90 22 0 0 0 0 100 0 0 66 60000 0
-run "boundary, no readback: cal 61, fast"  1800  12000  -3000  20 0.001 90 23 0 0 0 0 100 0 0 61 40000 0
-run "review case: +0.9%, 8% jump nearby"   1800   9000  -3000  20 0.001 90 24 0 0 0 0 100 0 0 62 80000 0
+# wrong-way steps while learning an inverted direction: 2 steps
+INV=6600
+#                                          limit  peak    e0     step jit  outl  s  seed drift burst_ms burst_us host poll gap_every gap cal jump visible
+run "+0.9% fast, 0.3% step"                1800     0   9000   3000  20 0.001 30 1
+run "trim direction inverted"              1800  $INV   9000  -3000  20 0.001 60 2
+run "-1.2% slow"                           1800     0 -12000   3000  20 0.001 40 3
+run "residual of half a step"              1800     0   7500   3000  20 0.001 40 4
+run "small step (0.15%)"                   1800     0   9000   1500  20 0.001 60 5
+run "big step (0.5%)"                      2800     0   9000   5000  20 0.001 40 6
+run "200 us jitter, 1% outliers"           1800     0   9000   3000 200 0.01  60 7
+run "+2.8%: stops at the +-8 step clamp"   1800     0  28000   3000  20 0.001 60 8
+run_noadj "+4%: beyond +-3%, left alone"               40000   3000  20 0.001 60 26
+run "already accurate: within dead band"    300     0      0   3000  20 0.001 30 9
+run_noadj "already accurate: no change"                    0   3000  20 0.001 30 9
+run "drift 20 ppm/s: dead band + 2 s lag"  1900  1900   9000   3000  20 0.001 120 10 20
+run "EP0 bursts: 3 ms every 700 ms"        1800     0   9000   3000  20 0.001 60 11 0 700 3000
+run "host SOF +400 ppm off"                1800     0   9000   3000  20 0.001 40 12 0 0 0 400
+run "main loop polled every 5 ms"          1800     0   9000   3000  20 0.001 40 13 0 0 0 0 5000
+run "SOF gaps: 300 ms every 1.1 s"         1800  $INV   9000  -3000  20 0.001 90 15 0 0 0 0 100 1100 300
+run "SOF gaps + drift + inverted"          1900  $INV  -9000  -3000  50 0.005 120 16 10 0 0 0 100 2500 400
+run "long SOF gaps: 12 s every 20 s"       1800  $INV   9000  -3000  20 0.001 200 17 0 0 0 0 100 20000 12000
+# calibration code boundaries (multiples of 64), HSICAL readback working:
+# the crossing is predicted, so the error never gets worse than at the start
+run "boundary just above: cal 66, slow"    1800     0 -12000   3000  20 0.001 60 18 0 0 0 0 100 0 0 66 60000 1
+run "boundary just below: cal 61, fast"    1800  $INV  12000  -3000  20 0.001 60 19 0 0 0 0 100 0 0 61 60000 1
+run "start on a boundary: cal 128, slow"   1800     0  -9000   3000  20 0.001 60 20 0 0 0 0 100 0 0 128 80000 1
+run "start on a boundary: cal 128, fast"   1800     0   9000   3000  20 0.001 60 21 0 0 0 0 100 0 0 128 40000 1
+run "review case, readback: cal 62"        1800  $INV   9000  -3000  20 0.001 90 24 0 0 0 0 100 0 0 62 80000 1
+# HSICAL readback not changing: only the large-step fallback protects, with
+# a transient of up to the jump for about a second
+run "boundary, no readback: cal 66, slow"  1800 90000 -12000   3000  20 0.001 90 22 0 0 0 0 100 0 0 66 60000 0
+run "boundary, no readback: cal 61, fast"  1800 90000  12000  -3000  20 0.001 90 23 0 0 0 0 100 0 0 61 40000 0
+run "review case, no readback: cal 62"     1800 90000   9000  -3000  20 0.001 90 24 0 0 0 0 100 0 0 62 80000 0
+# no readback and a 12 s gap right after the crossing (second review, N3):
+# it falls back to the start trim, so no worse than untrimmed (best + 3000)
+run "no readback, crossing, 12 s gaps"     3000 90000  -9000   3000  20 0.001 200 27 0 0 0 0 100 13000 12000 62 80000 0
 # stale lock after gaps (review #12): 800 ms on, 300 ms off, 100 ppm/s drift
-run "gaps + 100 ppm/s drift"               2200   9000   3000  20 0.001 90 25 100 0 0 0 100 1100 300
-run "everything at once"                   1800  -9000  -3000 100 0.005 120 14 10 500 2000 200 1000
+run "gaps + 100 ppm/s drift"               2200   300   9000   3000  20 0.001 90 25 100 0 0 0 100 1100 300
+run "everything at once"                   1800  $INV  -9000  -3000 100 0.005 120 14 10 500 2000 200 1000
 exit $fail

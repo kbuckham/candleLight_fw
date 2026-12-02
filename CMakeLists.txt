@@ -436,6 +436,8 @@ function(add_g0b1_target TGTNAME)
 	target_link_libraries(${TGTNAME}_fw PRIVATE STM32_HAL_STM32G0B1xx STM32_USB_Device_Library_STM32G0B1xx)
 endfunction()
 
+option(APPLOCATION_HSI_TRIM "G431 targets: trim HSI16 against USB SOF (OFF: factory trim, for a baseline)" ON)
+
 function(add_g431_target TGTNAME)
 	add_target_common(${TGTNAME} STM32G431X8)
 	target_compile_definitions(${TGTNAME}_fw PRIVATE BOARD_${TGTNAME} STM32G4 CONFIG_M_CAN)
@@ -446,6 +448,9 @@ function(add_g431_target TGTNAME)
 	target_sources(${TGTNAME}_fw PRIVATE "src/device/hsi_trim_g4.c")
 	target_link_options(${TGTNAME}_fw BEFORE PRIVATE ${CPUFLAGS_G4})
 	target_link_libraries(${TGTNAME}_fw PRIVATE STM32_HAL_STM32G431xx STM32_USB_Device_Library_STM32G431xx)
+	if (NOT APPLOCATION_HSI_TRIM)
+		target_compile_definitions(${TGTNAME}_fw PRIVATE APPLOCATION_NO_HSI_TRIM)
+	endif()
 endfunction()
 
 ########## generate list of targets.

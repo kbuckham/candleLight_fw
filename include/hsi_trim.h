@@ -32,6 +32,7 @@
 
 struct hsi_trim_status {
 	uint8_t trim;          /* current HSITRIM */
+	uint8_t cal;           /* current HSICAL (factory value + trim) */
 	uint8_t trim_reset;    /* HSITRIM at start */
 	bool valid;            /* at least one measurement done */
 	bool locked;           /* last error within the dead band */

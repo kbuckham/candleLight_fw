@@ -50,17 +50,23 @@
  * Trim discontinuity: the datasheet gives a step of 0.2-0.4%, except where
  * the effective calibration code (HSICAL, factory value plus HSITRIM) is a
  * multiple of 64: there one step moves HSI16 4-8% the other way. So:
- * - never let HSICAL leave the block of 64 it started in: after each write,
- *   read HSICAL back and undo the step if it crossed;
+ * - never let HSICAL leave the block of 64 it started in: don't step if
+ *   HSICAL + step would cross (HSICAL follows HSITRIM one for one, RM0440),
+ *   and after each write read HSICAL back and undo the step if it crossed;
  * - as a second line of defence, undo any step whose measured effect is
  *   implausibly large, and don't try that direction again from there;
- * - don't act on an error so large it can't be a sane HSI16 (> MAX_ERR_PPM),
- *   unless it is the result of our own step (then it is undone). The trim
+ * - an error so large it can't be a sane HSI16 (> MAX_ERR_PPM) is never
+ *   acted on; if the trim has been moved, go back to the start value (a
+ *   discontinuity the checks above missed, e.g. after a long gap). The trim
  * stays within MAX_OFFSET units of its start value, so a bad measurement can't
  * detune the clock far.
  *
  * Everything except hsi_trim_sof() runs in the main loop.
  */
+
+#include "config.h"
+
+#ifdef CONFIG_HSI_TRIM
 
 #include <stdlib.h>
 
@@ -147,6 +153,7 @@ void hsi_trim_get_status(struct hsi_trim_status *status)
 {
 	*status = published;
 	status->trim = hsi_trim_read();
+	status->cal = hsi_cal_read();
 }
 
 static void hsi_trim_publish(void)
@@ -177,6 +184,27 @@ static void hsi_trim_abort(void)
 	st.status.locked = false;
 }
 
+/*
+ * A measurement says HSI16 is more than MAX_ERR_PPM off although we moved
+ * the trim: go back to the start value and don't go that way again.
+ */
+static void hsi_trim_back_to_start(void)
+{
+	const uint8_t trim = hsi_trim_read();
+
+	if (trim > st.trim_reset) {
+		st.trim_max = st.trim_reset;
+	} else {
+		st.trim_min = st.trim_reset;
+	}
+
+	hsi_trim_write(st.trim_reset);
+	st.step_pending = false;
+	st.flip_votes = 0;
+	st.status.undone++;
+	hsi_trim_restart();
+}
+
 /* Undo the last step, and don't step that way from here again. */
 static void hsi_trim_undo_step(void)
 {
@@ -201,8 +229,19 @@ static void hsi_trim_step(int32_t err)
 	/* err > 0: HSI16 too fast, so move against "direction" */
 	const int8_t step = (err > 0) ? -st.direction : st.direction;
 	const int32_t trim = (int32_t)hsi_trim_read() + step;
+	const int32_t cal = (int32_t)hsi_cal_read() + step;
 
 	if (trim < st.trim_min || trim > st.trim_max) {
+		return;
+	}
+
+	/* would cross into another block of 64 calibration codes */
+	if (cal < 0 || cal > 255 || cal / CAL_BLOCK != st.cal_block) {
+		if (step > 0) {
+			st.trim_max = (uint8_t)(trim - 1);
+		} else {
+			st.trim_min = (uint8_t)(trim + 1);
+		}
 		return;
 	}
 
@@ -287,6 +326,9 @@ static void hsi_trim_evaluate(int32_t err)
 
 	if (abs(avg) > MAX_ERR_PPM) {
 		st.status.locked = false;
+		if (hsi_trim_read() != st.trim_reset) {
+			hsi_trim_back_to_start();
+		}
 		return; /* not a sane HSI16 error: don't act on it */
 	}
 
@@ -367,3 +409,5 @@ void hsi_trim_poll(void)
 	hsi_trim_evaluate(err);
 	hsi_trim_publish();
 }
+
+#endif /* CONFIG_HSI_TRIM */

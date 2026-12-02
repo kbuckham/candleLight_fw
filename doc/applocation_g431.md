@@ -26,6 +26,7 @@ Based on upstream candleLight `master` (3e0a95d, 2026-11-25). Compared with the 
 | HSI48 trimmed to the USB start-of-frame (CRS) | The **USB** clock stays accurate over temperature. This does **not** affect the CAN clock (see Clocks) |
 | USB suspend pauses CAN, and resume continues it, with queued frames and TX echoes kept | Before, CAN was switched off on suspend and never back on, while the host thought the channel was still open; dropped echoes also left a host like Nightrider waiting for TX slots |
 | A USB reset stops CAN until the host opens it again | After a host reboot with USB power kept, the adapter no longer stays on the bus with nobody using it |
+| The host clearing an endpoint halt (e.g. WinUSB `WinUsb_ResetPipe`, `libusb_clear_halt`) no longer leaves the IN path dead | The HAL silently abandoned the frame in flight, so nothing reached the host again until replugged: the field symptom, inherited from upstream and PR #176 |
 | USB data path made safe against resets: frames to the host are taken and submitted atomically; the OUT endpoint is only armed with a buffer we own; frame buffers hold whole USB packets, and over-long transfers are dropped | Fixes ways the adapter could stop delivering frames until replugged, or corrupt memory, around USB resets and early configuration (some inherited from upstream) |
 | `applocation_g431` only: BOOT0 taken from the option bytes, set once at first start | PB8 is both BOOT0 and CAN RX. A quick replug or a reset while powered could start the ROM bootloader |
 | STM32G4 support: ST HAL v1.2.7, CMSIS device v1.2.6, clock setup and FDCAN pins taken from PR #176 | Upstream has no G4 support |
@@ -50,8 +51,9 @@ The USB ID stays 1d50:606f, so Linux `gs_usb`, WinUSB and Nightrider see it as a
   - It needs two measurement windows in a row to agree before it changes anything.
   - It learns the size of a trim step from what each change did, using two agreeing windows. It reverses its step direction only when two steps in a row say so.
   - It stays within ±8 steps of the start value.
-  - **Calibration discontinuity:** the datasheet's trim step is 0.2–0.4%, except where the calibration code (`HSICAL`, factory value plus trim) is a multiple of 64. There, one step moves HSI16 4–8% the other way. The trim never leaves the block of 64 codes it started in: it reads `HSICAL` back after each step and undoes a step that crossed. As a fallback, it also undoes any step whose measured effect is implausibly large. A unit whose factory code sits near a boundary may therefore only be partly corrected; the diagnostics then show `lock=0`, `und=1`.
-  - Errors beyond ±3% are treated as bad measurements and ignored.
+  - **Calibration discontinuity:** the datasheet's trim step is 0.2–0.4%, except where the calibration code (`HSICAL`, factory value plus trim) is a multiple of 64. There, one step moves HSI16 4–8% the other way. The trim never leaves the block of 64 codes it started in: it doesn't take a step that would cross (`HSICAL` follows the trim one for one), reads `HSICAL` back after each step, and undoes a step that crossed anyway. As fallbacks, it undoes any step whose measured effect is implausibly large, and returns to the start trim if it ever measures more than ±3% after moving the trim. A unit whose factory code sits near a boundary may therefore only be partly corrected; the diagnostics then show `lock=0`, `und=1`.
+  - Errors beyond ±3% are treated as bad measurements and never acted on.
+  - **Baseline build without the trim:** `cmake ... -DAPPLOCATION_HSI_TRIM=OFF`. HSI16 stays at the factory trim; the diagnostics show `trim=off`. Use it to test USB behaviour separately from the clock.
   - After a gap in USB frames it measures afresh with short windows before claiming lock again.
   - It settles within a few seconds of enumeration. After that it re-checks every second, which tracks temperature drift.
   - The remaining error is at most half a trim step plus 0.03%, plus the host's own SOF error. That's about 0.18% if a step is 0.3%. If the real step is 0.5% or more, the margin to the bus's ±0.31% is too thin. The step size isn't confirmed on hardware yet; the diagnostics string shows the learned value.
@@ -111,6 +113,7 @@ make -C build applocation_g431_fw applocation_g431_bootpin_fw
   - Frames already handed to the CAN controller (and echoed, as candleLight always does) when the suspend came may not reach the bus.
 - A USB reset stops all channels and drops their queues. The host has to open them again.
 - The USB OUT endpoint is single-buffered on the G4. PR #176 reported errors with double buffering, and that hasn't been retested.
+- Other boards (F0/F4, bxCAN): bus-off recovery is not protected against a host closing the channel at the same moment (the M_CAN boards are); masking USB there would let a stuck bus hang USB, because bxCAN start waits without a timeout.
 - Other boards (F0/F4, bxCAN) keep upstream's suspend behaviour (CAN off and queues purged, no restart), since bxCAN start waits without a timeout and would hang the USB interrupt on a stuck bus.
 
 ## Diagnostics
@@ -120,13 +123,14 @@ python3 -c "import usb.core,usb.util; d=usb.core.find(idVendor=0x1d50,idProduct=
 ```
 Example:
 ```
-ovf=0 up=1234s trim=66/64 err=+812@0s step=3100 lock=1 adj=2 und=0 rst=PIN,SFT
+ovf=0 up=1234s trim=66/64 cal=98 err=+812@0s step=3100 lock=1 adj=2 und=0 rst=PIN,SFT
 ```
 | Field | Meaning |
 |---|---|
 | `rst` | Reset cause of this boot. IWDG = watchdog; BOR = power-on; OBL = option-byte reload. SFT alone is a fault reset *or* a reset requested over USB (DFU detach also resets) |
 | `up` | Seconds since boot |
-| `trim` | HSITRIM now / at start |
+| `trim` | HSITRIM now / at start (`off` in the trim-off build) |
+| `cal` | HSICAL: factory calibration plus trim. The discontinuity is where this crosses a multiple of 64 |
 | `err` | Last measured HSI16 error in ppm (+ = fast), and how many seconds ago |
 | `step` | Learned ppm per trim step |
 | `lock` | 1 = error within the dead band |

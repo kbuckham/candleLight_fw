@@ -497,7 +497,9 @@ THE SOFTWARE.
 	#define CONFIG_WATCHDOG			 1 /* src/watchdog.c */
 	#define CONFIG_RESET_ON_FAULT	 1 /* src/interrupts.c */
 
+	#ifndef APPLOCATION_NO_HSI_TRIM /* cmake -DAPPLOCATION_HSI_TRIM=OFF */
 	#define CONFIG_HSI_TRIM			 1 /* src/device/hsi_trim_g4.c */
+	#endif
 	#define CONFIG_CAN_RESUME		 1 /* src/can_common.c: pause on USB suspend */
 	#define CONFIG_DIAG_STRING		 1 /* src/diag.c */
 

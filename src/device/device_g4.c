@@ -108,6 +108,11 @@ void device_sysclock_config(void)
 	for (volatile uint32_t i = 0; i < 100; i++) {
 	}
 	MODIFY_REG(RCC->CFGR, RCC_CFGR_HPRE, RCC_SYSCLK_DIV1);
+	/*
+	 * SysTick was set up for 80 MHz by HAL_RCC_ClockConfig(); it is set
+	 * up again for 160 MHz from SystemCoreClock at the end of this
+	 * function (HAL_SYSTICK_Config()).
+	 */
 	SystemCoreClockUpdate();
 
 	RCC_PeriphCLKInitTypeDef PeriphClkInit = {
