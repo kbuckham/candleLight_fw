@@ -75,6 +75,8 @@ typedef struct can_channel {
 #if (NUM_CAN_CHANNEL > 1)
 	uint8_t nr;
 #endif
+	/* bumped by can_disable(), which purges the queues */
+	uint32_t session;
 	/* RX FIFO overflowed; flag the next frame to the host */
 	bool rx_overflow;
 	uint32_t rx_overflows;

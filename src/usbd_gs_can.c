@@ -1078,6 +1078,40 @@ void USBD_GS_CAN_SendToHost(USBD_HandleTypeDef *pdev)
 	restore_irq(was_irq_enabled);
 }
 
+/*
+ * The host cleared ENDPOINT_HALT on one of our bulk endpoints, e.g. WinUSB's
+ * WinUsb_ResetPipe() or libusb_clear_halt(). Runs in the USB interrupt,
+ * after the HAL has reset the endpoint:
+ * - IN: the HAL set it to NAK, so a transfer in flight is abandoned and
+ *   DataIn will never come for it. Return the frame to the pool, or nothing
+ *   would ever be sent to the host again.
+ * - OUT: the HAL set it to VALID with whatever buffer it had. Stop it and
+ *   arm it only with a buffer we own.
+ */
+void USBD_GS_CAN_EndpointHaltCleared(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
+{
+	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
+
+	if (!hcan || !hcan->usb_configured) {
+		return;
+	}
+
+	if (ep_addr == GSUSB_ENDPOINT_IN) {
+		usbd_gs_can_purge_to_host_buf(hcan);
+	} else if (ep_addr == GSUSB_ENDPOINT_OUT) {
+#if defined(USB) || defined(USB_DRD_FS)
+		PCD_SET_EP_RX_STATUS(((PCD_HandleTypeDef *)pdev->pData)->Instance,
+							 GSUSB_ENDPOINT_OUT,
+							 USB_EP_RX_NAK);
+#endif
+		bool was_irq_enabled = disable_irq();
+		USBD_GS_Prefill_RX_Buffers(hcan);
+		if (usbd_gs_can_rx_buffers_owned(hcan))
+			USBD_GS_CAN_PrepareReceive(pdev);
+		restore_irq(was_irq_enabled);
+	}
+}
+
 bool USBD_GS_CAN_DfuDetachRequested(USBD_HandleTypeDef *pdev)
 {
 	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;

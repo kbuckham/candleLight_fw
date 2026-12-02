@@ -236,6 +236,7 @@ USBD_StatusTypeDef USBD_LL_StallEP(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
 USBD_StatusTypeDef USBD_LL_ClearStallEP(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
 {
 	HAL_PCD_EP_ClrStall(pdev->pData, ep_addr);
+	USBD_GS_CAN_EndpointHaltCleared(pdev, ep_addr);
 
 	return USBD_OK;
 }

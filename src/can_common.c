@@ -225,6 +225,7 @@ void can_enable(struct can_channel *channel, const uint32_t feature)
 
 void can_disable(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
 {
+	channel->session++;
 	can_cancel_resume(channel);
 	can_drv_disable(channel);
 	board_phy_power_set(channel, false);
@@ -313,6 +314,13 @@ bool can_accepts_from_host(const struct can_channel *channel)
 	return can_is_enabled(channel) || channel->resume.pending;
 }
 
+/*
+ * CAN_SendFrame() and CAN_ReceiveFrame() run in the main loop and hold a
+ * frame outside any list while they talk to the controller. If the USB
+ * interrupt stops the channel meanwhile (can_disable() purges its queues),
+ * the frame belongs to a session that is gone: return it to the pool
+ * instead of queueing it into the next session.
+ */
 void CAN_SendFrame(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 {
 	struct gs_host_frame_object *frame_object;
@@ -332,25 +340,34 @@ void CAN_SendFrame(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 	}
 
 	list_del(&frame_object->list);
+	const uint32_t session = channel->session;
 	restore_irq(was_irq_enabled);
 
 	struct gs_host_frame *frame = &frame_object->frame;
+	const bool sent = can_send(channel, frame);
 
-	if (!can_send(channel, frame)) {
-		list_add_locked(&frame_object->list, &channel->list_from_host);
-		return;
+	if (sent) {
+		// Echo sent frame back to host
+		frame->reserved = 0x0;
+		if (IS_ENABLED(CONFIG_CANFD) && frame->flags & GS_CAN_FLAG_FD)
+			frame->canfd_ts->timestamp_us = timer_get();
+		else
+			frame->classic_can_ts->timestamp_us = timer_get();
 	}
 
-	// Echo sent frame back to host
-	frame->reserved = 0x0;
-	if (IS_ENABLED(CONFIG_CANFD) && frame->flags & GS_CAN_FLAG_FD)
-		frame->canfd_ts->timestamp_us = timer_get();
-	else
-		frame->classic_can_ts->timestamp_us = timer_get();
+	was_irq_enabled = disable_irq();
+	if (channel->session != session) {
+		list_add_tail(&frame_object->list, &hcan->list_frame_pool);
+	} else if (sent) {
+		list_add_tail(&frame_object->list, &hcan->list_to_host);
+	} else {
+		list_add(&frame_object->list, &channel->list_from_host);
+	}
+	restore_irq(was_irq_enabled);
 
-	list_add_tail_locked(&frame_object->list, &hcan->list_to_host);
-
-	led_indicate_trx(&channel->leds, LED_TX);
+	if (sent) {
+		led_indicate_trx(&channel->leds, LED_TX);
+	}
 }
 
 void CAN_ReceiveFrame(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
@@ -365,6 +382,8 @@ void CAN_ReceiveFrame(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 	if (!can_is_rx_pending(channel)) {
 		return;
 	}
+
+	const uint32_t session = channel->session;
 
 	frame_object = gs_host_frame_object_get_locked(hcan);
 	if (!frame_object) {
@@ -387,7 +406,14 @@ void CAN_ReceiveFrame(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 		channel->rx_overflow = false;
 	}
 
-	list_add_tail_locked(&frame_object->list, &hcan->list_to_host);
+	bool was_irq_enabled = disable_irq();
+	if (channel->session != session) {
+		list_add_tail(&frame_object->list, &hcan->list_frame_pool);
+		restore_irq(was_irq_enabled);
+		return;
+	}
+	list_add_tail(&frame_object->list, &hcan->list_to_host);
+	restore_irq(was_irq_enabled);
 
 	led_indicate_trx(&channel->leds, LED_RX);
 }
@@ -601,16 +627,26 @@ void CAN_HandleError(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 	} else if (can_bus_error_pending(channel)) {
 		can_handle_bus_error(hcan, channel);
 	} else if (can_bus_off_recovery_pending(channel)) {
+#ifdef CONFIG_M_CAN
 		/*
 		 * The recovery restarts the controller. Keep host requests out
 		 * meanwhile and check again: the host may just have stopped or
 		 * restarted the channel, and a stale recovery must not put it back
-		 * on the bus.
+		 * on the bus. M_CAN recovery is time-bounded (HAL timeouts, 100 ms
+		 * bus sync), so USB is held off for at most about that long.
 		 */
 		usbd_gs_can_irq_mask();
 		if (can_is_enabled(channel) && can_bus_off_recovery_pending(channel)) {
 			can_handle_bus_off_recovery(hcan, channel);
 		}
 		usbd_gs_can_irq_unmask();
+#else
+		/*
+		 * bxCAN restart waits without a timeout for bus sync; masking USB
+		 * here would make a stuck bus also hang USB. Keep upstream
+		 * behaviour.
+		 */
+		can_handle_bus_off_recovery(hcan, channel);
+#endif
 	}
 }

@@ -109,6 +109,17 @@ void __initialize_hardware_early(void)
 	SCB->VTOR = FLASH_BASE;
 #endif
 
+	/*
+	 * After the ROM bootloader's "leave DFU" jump (no reset), its interrupt
+	 * enables and SysTick may still be active. Clear them before enabling
+	 * interrupts below; a normal reset has them clear anyway.
+	 */
+	SysTick->CTRL = 0;
+	for (unsigned int i = 0; i < sizeof(NVIC->ICER) / sizeof(NVIC->ICER[0]); i++) {
+		NVIC->ICER[i] = 0xFFFFFFFF;
+		NVIC->ICPR[i] = 0xFFFFFFFF;
+	}
+
 	__DSB();
 	__ISB();
 
