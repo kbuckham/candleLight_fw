@@ -7,7 +7,16 @@ candleLight firmware for STM32G431 USB-CAN FD adapters wired like the Makerbase 
 
 This is an AppLocation build. It is not made or supported by Makerbase, LC Technology or the CANable project. Those names only say which hardware it runs on.
 
-**Status:** pre-release `v0.1.0-rc1` flashed on an LC_CANABLE_V2.1 and an MKS CANable V2.0 Pro (2026-12-02). On both it enumerates as "AppLocation G431 gs_usb", binds Linux `gs_usb`, and sets the option bytes at first start. **CAN traffic, recovery and Windows are not yet tested.**
+**Status:** pre-release `v0.1.0-rc1` flashed on an LC_CANABLE_V2.1 and an MKS CANable V2.0 Pro (2026-12-02). On both it enumerates as "AppLocation G431 gs_usb", binds Linux `gs_usb`, and sets the option bytes at first start.
+
+Bench results on the Pro, against a second gs_usb adapter on a two-node bus (Linux 7.0):
+- Classic 500 kbit/s: no loss, duplicates or reordering, in both directions at once at about 50% load, and in bursts near full bus load (about 4,000 frames/s). The RX overflow counter stayed at 0.
+- Forced bus-off (both nodes sending the same ID with different data): reported in order as bit errors, warning, passive, bus-off, then "restarted" once, about 133 ms later. No bus-error reports while bus-off. A second bus-off 250 ms later was reported and recovered too.
+- CAN-FD 500k/2M, 64-byte frames, with and without BRS: no loss in bursts or with both sides sending.
+  - The first FD run had errors for about 115 ms on both nodes, then none. It didn't happen again in five further tries (restarting either node, switching from classic to FD, after a bus-off). The other adapter's FD support was itself untested, so the cause is open.
+- HSI16 error, measured over USB: +0.04% to +0.1%.
+
+**Not yet tested:** Windows; CAN traffic on the LC board; recovery from a bus held dominant.
 
 One build, `applocation_g431_fw.bin`. At first start it sets the option bytes so that PB8 (BOOT0, shared with CAN RX) no longer selects the ROM bootloader; see "BOOT0 option bytes" below. After that every reset boots this firmware, so a watchdog or fault reset brings the adapter back by itself.
 
@@ -130,13 +139,14 @@ dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D applocation_g431_fw.bin
 ```
 
 ## Known limits
-- Tested on hardware only as far as flashing, USB enumeration and option-byte setup (see Status).
+- Hardware testing so far: see Status.
 - No crystal: the CAN clock depends on the HSI16 trim, which is not yet verified on hardware.
 - If the option bytes couldn't be set (read protection on, an option-byte error, or the write failed), the board has no watchdog and no fault reset. With the BOOT0 pin active, a reset while powered would probably land in the ROM bootloader, because the transceiver holds PB8/BOOT0 high, so a lock-up there still needs a replug.
 - After a debugger has been attached, the fault handler may stop at a breakpoint instead of resetting until the next power-off. This only affects bench units.
 - USB suspend/resume:
   - On suspend, CAN goes off the bus and the queues are kept. On resume (same session), channels that were running restart with the same settings, queued frames are sent and echoes delivered. The host isn't told about the pause. Status frames still owed are kept. A channel that was bus-off is started again and reports "restarted" once the controller is out of bus-off; if the controller is still in its recovery sequence it isn't restarted a second time.
   - Frames already handed to the CAN controller (and echoed, as candleLight always does) when the suspend came may not reach the bus.
+- **TX echo means "handed to the controller", not "sent"** (as in upstream candleLight). A frame still waiting in the controller when the channel goes bus-off is dropped by the restart, although the host already has its echo. Seen on the bench.
 - A USB reset stops all channels and drops their queues. The host has to open them again.
 - Host clears ENDPOINT_HALT:
   - on the IN endpoint while an FD frame is half sent: the whole frame is sent again. That is right for a host that cancelled its pending transfers first (as libusb and WinUSB usage expects); otherwise one frame is misaligned. A completion arriving more than 100 µs after the request can give one duplicate frame. A frame from a channel the host closed since is dropped, not sent again.
