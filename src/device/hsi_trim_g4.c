@@ -144,7 +144,8 @@ static void hsi_trim_write(uint8_t trim)
 
 /*
  * HSICAL reads `expected`. RM0440 doesn't say how soon HSICAL follows a
- * HSITRIM write; allow 1000 reads (several us, many HSI16 cycles).
+ * HSITRIM write; allow 1000 reads (tens of us, many HSI16 cycles; only
+ * this long if it never matches).
  */
 static bool hsi_cal_is(uint8_t expected)
 {

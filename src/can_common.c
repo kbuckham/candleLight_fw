@@ -526,7 +526,8 @@ void can_lec_error_to_frame(struct gs_host_frame *frame, const uint8_t lec)
  * pool is empty it stays owed (channel->report_owed) and is sent once a
  * frame is free; the recovery itself doesn't wait for it. Owed frames go out
  * in the order the events happen: bus-off, restarted, then the state at that
- * time (a bus-off supersedes an unsent earlier state change).
+ * time. A new bus-off supersedes everything still owed, so the last frame
+ * the host gets always matches the controller.
  */
 
 /*
@@ -633,8 +634,7 @@ static void can_update_state(struct can_channel *channel, uint32_t run)
 		channel->state = new_state;
 
 		if (new_state == GS_CAN_STATE_BUS_OFF) {
-			channel->report_owed &= (uint8_t)~CAN_REPORT_STATE;
-			channel->report_owed |= CAN_REPORT_BUS_OFF;
+			channel->report_owed = CAN_REPORT_BUS_OFF;
 
 			/* host is not taking care of CAN bus off recovery */
 			if (!(channel->feature & GS_CAN_FEATURE_BUS_OFF_RECOVERY))
@@ -663,6 +663,12 @@ static void can_bus_off_recover(struct can_channel *channel, uint32_t run)
 		!can_bus_off_recovery_pending(channel))
 		return;
 
+	/* the restart empties the RX FIFO: tell the host frames were lost */
+	if (can_is_rx_pending(channel)) {
+		channel->rx_overflow = true;
+		channel->rx_overflows++;
+	}
+
 	can_drv_handle_bus_off_recovery(channel);
 
 	bool was_irq_enabled = disable_irq();
@@ -687,9 +693,10 @@ void CAN_HandleError(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 	 * Received frames first (see above). But with the frame pool empty
 	 * (the host isn't reading) they stay pending, and a bus-off must still
 	 * be noticed and recovered: then update the state and recover, and
-	 * only hold back the status frames (there's no frame for them anyway).
-	 * Reading the status consumes the last error code (M_CAN), so it is
-	 * not read while received frames can still go out first.
+	 * only hold back the status frames (there's no frame for them anyway;
+	 * bus errors seen meanwhile are not reported). Reading the status
+	 * consumes the last error code (both drivers), so it is not read while
+	 * received frames can still go out first.
 	 */
 	const bool rx_pending = can_is_rx_pending(channel);
 
