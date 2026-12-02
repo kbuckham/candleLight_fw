@@ -211,6 +211,8 @@ void can_enable(struct can_channel *channel, const uint32_t feature)
 	can_cancel_resume(channel);
 	led_set_mode(&channel->leds, LED_MODE_NORMAL);
 
+	channel->run++;
+	channel->report_owed = 0;
 	channel->feature = feature;
 	channel->state = GS_CAN_STATE_ERROR_ACTIVE;
 	can_calc_tdco(channel);
@@ -226,6 +228,7 @@ void can_enable(struct can_channel *channel, const uint32_t feature)
 void can_disable(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
 {
 	channel->session++;
+	channel->run++;
 	can_cancel_resume(channel);
 	can_drv_disable(channel);
 	board_phy_power_set(channel, false);
@@ -235,6 +238,7 @@ void can_disable(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
 
 	can_clear_tdc(channel);
 	channel->bus_off_restart = CAN_CHANNEL_BUS_OFF_RESTART_DISABLED;
+	channel->report_owed = 0;
 	channel->state = GS_CAN_STATE_STOPPED;
 	channel->flags = 0;
 	channel->feature = 0;
@@ -268,9 +272,11 @@ void can_suspend(USBD_GS_CAN_HandleTypeDef __maybe_unused *hcan, struct can_chan
 	channel->resume.tdc = channel->tdc;
 #endif
 
+	channel->run++;
 	can_drv_disable(channel);
 	board_phy_power_set(channel, false);
 	channel->bus_off_restart = CAN_CHANNEL_BUS_OFF_RESTART_DISABLED;
+	channel->report_owed = 0;
 	channel->state = GS_CAN_STATE_STOPPED;
 	led_set_mode(&channel->leds, LED_MODE_OFF);
 
@@ -505,25 +511,43 @@ void can_lec_error_to_frame(struct gs_host_frame *frame, const uint8_t lec)
 }
 
 /*
- * Queue an error/status frame for the host, unless the USB interrupt stopped
- * the channel since `session` was read (see CAN_SendFrame()).
+ * Status frames, bus-off recovery and the USB interrupt
+ *
+ * CAN_HandleError() runs in the main loop. The USB interrupt can stop
+ * (can_disable(): new session, queues purged), pause (can_suspend()) or
+ * restart (can_enable()) the channel at any point in it; each of those bumps
+ * channel->run. So the main loop reads the controller first and then commits
+ * what it found (new state, recovery due) with interrupts off, only if
+ * channel->run is unchanged: a stopped or paused channel is never marked
+ * bus-off, scheduled for recovery or restarted by a stale reading.
+ *
+ * A state change or a recovery owes the host a status frame. If the frame
+ * pool is empty it stays owed (channel->report_owed) and is sent once a
+ * frame is free; the recovery itself doesn't wait for it.
+ */
+
+/*
+ * Queue a status frame for the host if the channel is still in the session
+ * and run it was prepared for, and mark `owed` as paid; otherwise return the
+ * frame to the pool.
  */
 static void can_queue_status_frame(USBD_GS_CAN_HandleTypeDef *hcan,
-								   const struct can_channel *channel,
+								   struct can_channel *channel,
 								   struct gs_host_frame_object *frame_object,
-								   uint32_t session)
+								   uint32_t session, uint32_t run, uint8_t owed)
 {
 	bool was_irq_enabled = disable_irq();
-	if (channel->session != session) {
+	if (channel->session != session || channel->run != run) {
 		list_add_tail(&frame_object->list, &hcan->list_frame_pool);
 	} else {
 		list_add_tail(&frame_object->list, &hcan->list_to_host);
+		channel->report_owed &= (uint8_t)~owed;
 	}
 	restore_irq(was_irq_enabled);
 }
 
-static void can_handle_bus_error(USBD_GS_CAN_HandleTypeDef *hcan, const struct can_channel *channel,
-								 uint32_t session)
+static void can_handle_bus_error(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel,
+								 uint32_t session, uint32_t run)
 {
 	struct gs_host_frame_object *frame_object = gs_host_frame_object_get_locked(hcan);
 	if (!frame_object)
@@ -534,7 +558,7 @@ static void can_handle_bus_error(USBD_GS_CAN_HandleTypeDef *hcan, const struct c
 	can_prepare_error_frame(channel, frame);
 	bool handled = can_drv_handle_bus_error(channel, frame);
 	if (handled) {
-		can_queue_status_frame(hcan, channel, frame_object, session);
+		can_queue_status_frame(hcan, channel, frame_object, session, run, 0);
 	} else {
 		list_add_locked(&frame_object->list, &hcan->list_frame_pool);
 	}
@@ -563,62 +587,68 @@ void can_schedule_bus_off_recovery(struct can_channel *channel, const uint32_t d
 		channel->bus_off_restart++;
 }
 
-static void can_handle_state_change(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel,
-								 uint32_t session)
+/* Report the current state (owed since it changed). */
+static void can_report_state(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel,
+							 uint32_t session, uint32_t run)
 {
 	struct gs_host_frame_object *frame_object = gs_host_frame_object_get_locked(hcan);
 	if (!frame_object)
-		return;
+		return; /* still owed */
 
 	struct gs_host_frame *frame = &frame_object->frame;
 	can_prepare_error_frame(channel, frame);
 
 	if (channel->state == GS_CAN_STATE_BUS_OFF) {
 		frame->can_id |= CAN_ERR_BUSOFF;
-
-		/* host is not taking care of CAN bus of recovery */
-		if (!(channel->feature & GS_CAN_FEATURE_BUS_OFF_RECOVERY))
-			can_schedule_bus_off_recovery(channel, CAN_BUS_OFF_RESTART_DELAY_MS);
 	} else {
 		frame->can_id |= CAN_ERR_CRTL | CAN_ERR_CNT;
 		can_drv_handle_state_change(channel, frame);
 		can_drv_handle_bus_error(channel, frame);
 	}
 
-	can_queue_status_frame(hcan, channel, frame_object, session);
+	can_queue_status_frame(hcan, channel, frame_object, session, run, CAN_REPORT_STATE);
 }
 
-static bool can_state_change_pending(struct can_channel *channel)
+/* Report a bus-off recovery (owed since it happened). */
+static void can_report_restarted(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel,
+								 uint32_t session, uint32_t run)
 {
-	if (!can_is_enabled(channel))
-		return false;
-
-	const enum gs_can_state new_state = can_drv_get_state(channel);
-	if (channel->state == new_state)
-		return false;
-
-	channel->state = new_state;
-
-	return true;
-}
-
-static void can_handle_bus_off_recovery(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel,
-								 uint32_t session)
-{
-	can_drv_handle_bus_off_recovery(channel);
-
-	channel->bus_off_restart = CAN_CHANNEL_BUS_OFF_RESTART_DISABLED;
-
 	struct gs_host_frame_object *frame_object = gs_host_frame_object_get_locked(hcan);
 	if (!frame_object)
-		return;
+		return; /* still owed */
 
 	struct gs_host_frame *frame = &frame_object->frame;
 	can_prepare_error_frame(channel, frame);
 
 	frame->can_id |= CAN_ERR_RESTARTED;
 
-	can_queue_status_frame(hcan, channel, frame_object, session);
+	can_queue_status_frame(hcan, channel, frame_object, session, run, CAN_REPORT_RESTARTED);
+}
+
+/*
+ * Read the controller state and, if it changed, commit it: the new state, a
+ * status frame owed, and on bus-off the automatic recovery unless the host
+ * handles it. Committed only if the channel is still in the run read at the
+ * start of CAN_HandleError().
+ */
+static void can_update_state(struct can_channel *channel, uint32_t run)
+{
+	if (!can_is_enabled(channel))
+		return;
+
+	const enum gs_can_state new_state = can_drv_get_state(channel);
+
+	bool was_irq_enabled = disable_irq();
+	if (channel->run == run && can_is_enabled(channel) && channel->state != new_state) {
+		channel->state = new_state;
+		channel->report_owed |= CAN_REPORT_STATE;
+
+		/* host is not taking care of CAN bus off recovery */
+		if (new_state == GS_CAN_STATE_BUS_OFF &&
+			!(channel->feature & GS_CAN_FEATURE_BUS_OFF_RECOVERY))
+			can_schedule_bus_off_recovery(channel, CAN_BUS_OFF_RESTART_DELAY_MS);
+	}
+	restore_irq(was_irq_enabled);
 }
 
 static bool can_bus_off_recovery_pending(const struct can_channel *channel)
@@ -631,46 +661,70 @@ static bool can_bus_off_recovery_pending(const struct can_channel *channel)
 	return time_after(now, channel->bus_off_restart);
 }
 
+/* Restart the controller if the recovery is still due in this run. */
+static void can_bus_off_recover(struct can_channel *channel, uint32_t run)
+{
+	if (channel->run != run || !can_is_enabled(channel) ||
+		!can_bus_off_recovery_pending(channel))
+		return;
+
+	can_drv_handle_bus_off_recovery(channel);
+
+	bool was_irq_enabled = disable_irq();
+	if (channel->run == run) {
+		channel->bus_off_restart = CAN_CHANNEL_BUS_OFF_RESTART_DISABLED;
+		channel->report_owed |= CAN_REPORT_RESTARTED;
+	}
+	restore_irq(was_irq_enabled);
+}
+
 // If there are frames to receive, don't report any error frames. The
 // best we can localize the errors to is "after the last successfully
 // received frame", so wait until we get there. LEC will hold some error
 // to report even if multiple pass by.
 void CAN_HandleError(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 {
-	/* before any check, so a stop by the USB interrupt after it is caught */
+	/* before any check, so a stop or pause by the USB interrupt after it is caught */
 	const uint32_t session = channel->session;
+	const uint32_t run = channel->run;
 
 	if (can_is_rx_pending(channel)) {
 		return;
 	}
 
 	can_drv_read_reg_status(channel);
+	can_update_state(channel, run);
 
-	if (can_state_change_pending(channel)) {
-		can_handle_state_change(hcan, channel, session);
+	if (channel->report_owed & CAN_REPORT_RESTARTED) {
+		can_report_restarted(hcan, channel, session, run);
+	} else if (channel->report_owed & CAN_REPORT_STATE) {
+		can_report_state(hcan, channel, session, run);
 	} else if (can_bus_error_pending(channel)) {
-		can_handle_bus_error(hcan, channel, session);
-	} else if (can_bus_off_recovery_pending(channel)) {
-#ifdef CONFIG_M_CAN
-		/*
-		 * The recovery restarts the controller. Keep host requests out
-		 * meanwhile and check again: the host may just have stopped or
-		 * restarted the channel, and a stale recovery must not put it back
-		 * on the bus. M_CAN recovery is time-bounded (HAL timeouts, 100 ms
-		 * bus sync), so USB is held off for at most about that long.
-		 */
-		usbd_gs_can_irq_mask();
-		if (can_is_enabled(channel) && can_bus_off_recovery_pending(channel)) {
-			can_handle_bus_off_recovery(hcan, channel, session);
-		}
-		usbd_gs_can_irq_unmask();
-#else
-		/*
-		 * bxCAN restart waits without a timeout for bus sync; masking USB
-		 * here would make a stuck bus also hang USB. Keep upstream
-		 * behaviour.
-		 */
-		can_handle_bus_off_recovery(hcan, channel, session);
-#endif
+		can_handle_bus_error(hcan, channel, session, run);
 	}
+
+	if (!can_bus_off_recovery_pending(channel)) {
+		return;
+	}
+
+#ifdef CONFIG_M_CAN
+	/*
+	 * The recovery restarts the controller. Keep host requests out
+	 * meanwhile, so the run can't change between the check in
+	 * can_bus_off_recover() and the restart: a stale recovery must not put
+	 * a stopped or paused channel back on the bus. M_CAN recovery is
+	 * time-bounded (HAL timeouts, 100 ms bus sync), so USB is held off for
+	 * at most about that long.
+	 */
+	usbd_gs_can_irq_mask();
+	can_bus_off_recover(channel, run);
+	usbd_gs_can_irq_unmask();
+#else
+	/*
+	 * bxCAN restart waits without a timeout for bus sync; masking USB
+	 * here would make a stuck bus also hang USB. Keep upstream
+	 * behaviour: a host stop during the restart itself can still race it.
+	 */
+	can_bus_off_recover(channel, run);
+#endif
 }

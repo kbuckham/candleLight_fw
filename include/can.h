@@ -51,6 +51,10 @@ enum can_channel_flag {
 
 #define CAN_CHANNEL_BUS_OFF_RESTART_DISABLED 0
 
+/* status frames owed to the host, see can_data_t.report_owed */
+#define CAN_REPORT_STATE	 BIT(0)
+#define CAN_REPORT_RESTARTED BIT(1)
+
 typedef struct can_channel {
 #if defined (CONFIG_BXCAN)
 	CAN_TypeDef *instance;
@@ -77,6 +81,14 @@ typedef struct can_channel {
 #endif
 	/* bumped by can_disable(), which purges the queues */
 	uint32_t session;
+	/*
+	 * bumped whenever the USB interrupt starts, stops or pauses the
+	 * controller; the main loop commits a state change or a bus-off
+	 * recovery only if it is unchanged since it read the controller
+	 */
+	uint32_t run;
+	/* CAN_REPORT_* status frames owed to the host (no frame was free) */
+	uint8_t report_owed;
 	/* RX FIFO overflowed; flag the next frame to the host */
 	bool rx_overflow;
 	uint32_t rx_overflows;
