@@ -112,6 +112,7 @@ make -C build applocation_g431_fw applocation_g431_bootpin_fw
   - On suspend, CAN goes off the bus and the queues are kept. On resume (same session), channels that were running restart with the same settings, queued frames are sent and echoes delivered. The host isn't told about the pause; a bus-off state is cleared.
   - Frames already handed to the CAN controller (and echoed, as candleLight always does) when the suspend came may not reach the bus.
 - A USB reset stops all channels and drops their queues. The host has to open them again.
+- Host clears ENDPOINT_HALT on the IN endpoint while an FD frame is half sent: the whole frame is sent again. That is right for a host that cancelled its pending transfers first (as libusb and WinUSB usage expects); otherwise one frame is misaligned. A completion arriving more than 100 µs after the request can give one duplicate frame.
 - The USB OUT endpoint is single-buffered on the G4. PR #176 reported errors with double buffering, and that hasn't been retested.
 - Other boards (F0/F4, bxCAN): bus-off recovery is not protected against a host closing the channel at the same moment (the M_CAN boards are); masking USB there would let a stuck bus hang USB, because bxCAN start waits without a timeout.
 - Other boards (F0/F4, bxCAN) keep upstream's suspend behaviour (CAN off and queues purged, no restart), since bxCAN start waits without a timeout and would hang the USB interrupt on a stuck bus.

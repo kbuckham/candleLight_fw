@@ -1083,8 +1083,8 @@ void USBD_GS_CAN_SendToHost(USBD_HandleTypeDef *pdev)
  * WinUsb_ResetPipe() or libusb_clear_halt(). Runs in the USB interrupt,
  * after the HAL has reset the endpoint.
  *
- * Only the USB FS peripheral (F0, G4) needs this; on OTG (F4) clearing the
- * halt leaves a transfer armed and DataIn still comes.
+ * Only the USB FS peripheral (F0, G4, G0) needs this; on OTG (F4) clearing
+ * the halt leaves a transfer armed and DataIn still comes.
  *
  * IN: the HAL set the endpoint to NAK, so a transfer in flight is abandoned
  * and DataIn will never come for it, or nothing would ever be sent to the
@@ -1092,6 +1092,13 @@ void USBD_GS_CAN_SendToHost(USBD_HandleTypeDef *pdev)
  * pending, handled right after this), it was delivered: free it. Otherwise
  * queue it to be sent again first; the host reset its data toggle too, and a
  * lost TX echo would leave the host waiting for it.
+ *
+ * Known limits: if only the first packet of a two-packet (FD) frame was
+ * acknowledged, the whole frame is sent again. That is right for a host that
+ * cancelled its pending transfers before clearing the halt, as libusb and
+ * WinUSB usage expects, and misaligns one frame for a host that did not.
+ * A completion landing after the 100 us wait is treated as not delivered
+ * (one duplicate frame).
  *
  * OUT (single-buffered only): the HAL set it to VALID with whatever buffer
  * it had. Stop it and arm it only with a buffer we own. The double-buffered
@@ -1107,6 +1114,16 @@ void USBD_GS_CAN_EndpointHaltCleared(USBD_HandleTypeDef *pdev, uint8_t __maybe_u
 
 #if defined(USB) || defined(USB_DRD_FS)
 	if (ep_addr == GSUSB_ENDPOINT_IN) {
+		/*
+		 * A packet already on the wire when the HAL wrote NAK still
+		 * completes. Give it time (a 64 byte full-speed packet takes well
+		 * under 100 us) before looking at the completion flag. The hardware
+		 * finishes it on its own, so interrupts can stay on meanwhile.
+		 */
+		const uint32_t start = timer_get();
+		while (timer_get() - start < 100) {
+		}
+
 		bool was_irq_enabled = disable_irq();
 		struct gs_host_frame_object *frame_object = hcan->to_host_buf;
 
@@ -1114,15 +1131,6 @@ void USBD_GS_CAN_EndpointHaltCleared(USBD_HandleTypeDef *pdev, uint8_t __maybe_u
 			PCD_HandleTypeDef *hpcd = pdev->pData;
 			const uint8_t epnum = GSUSB_ENDPOINT_IN & 0x7FU;
 			PCD_EPTypeDef *ep = &hpcd->IN_ep[epnum];
-
-			/*
-			 * A packet already on the wire when the HAL wrote NAK still
-			 * completes. Give it time (a 64 byte full-speed packet takes
-			 * well under 100 us) before looking at the completion flag.
-			 */
-			const uint32_t start = timer_get();
-			while (timer_get() - start < 100) {
-			}
 
 			/* xfer_len still includes the packet just sent */
 			const bool delivered =
