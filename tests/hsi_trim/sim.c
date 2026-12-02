@@ -72,6 +72,7 @@ static double uniform(void) { return rand() / (double)RAND_MAX; }
  *       [drift_ppm_per_s] [burst_every_ms] [burst_us] [host_ppm] [poll_us]
  *       [gap_every_ms] [gap_ms]   (no SOFs for gap_ms, e.g. a suspend)
  *       [factory_cal] [jump_ppm] [cal_visible]
+ *       [gap_after_ms]   (first gap starts here; default gap_every_ms - gap_ms)
  * Prints the final state and the worst HSI16 error (vs the true clock) over
  * the second half of the run.
  */
@@ -80,7 +81,7 @@ int main(int argc, char **argv)
 	if (argc < 7) {
 		fprintf(stderr, "usage: %s e0_ppm step_ppm jitter_us outlier_p seconds seed "
 				"[drift_ppm_per_s burst_every_ms burst_us host_ppm poll_us "
-				"gap_every_ms gap_ms factory_cal jump_ppm cal_visible]\n", argv[0]);
+				"gap_every_ms gap_ms factory_cal jump_ppm cal_visible gap_after_ms]\n", argv[0]);
 		return 2;
 	}
 	e0 = atof(argv[1]) / 1e6;
@@ -99,6 +100,8 @@ int main(int argc, char **argv)
 	factory_cal = argc > 14 ? atoi(argv[14]) : 100;
 	jump = (argc > 15 ? atof(argv[15]) : 60000) / 1e6;
 	cal_visible = argc > 16 ? atoi(argv[16]) : 1;
+	/* by default the first gap ends the first period, as before this option */
+	const double gap_after_ms = argc > 17 ? atof(argv[17]) : gap_every_ms - gap_ms;
 
 	sim_trim_write(64);
 
@@ -108,6 +111,8 @@ int main(int argc, char **argv)
 	double next_sof = sof_period, next_poll = 0, pending_sof = -1;
 	double next_burst = burst_every_ms > 0 ? burst_every_ms * 1000 : -1, burst_end = -1;
 	double worst = 0, peak = 0, over_us = 0;
+	double gap_start = -1;
+	int stale_lock = 0;           /* status still says locked well into a SOF gap */
 	const double initial = fabs((freq(0) * (1.0 + host) - 1.0) * 1e6);
 
 	while (t < seconds * 1e6) {
@@ -119,8 +124,8 @@ int main(int argc, char **argv)
 			burst_end = t + burst_us;
 			next_burst += burst_every_ms * 1000;
 		}
-		const bool in_gap = gap_every_ms > 0 &&
-							fmod(t / 1000.0, gap_every_ms) > gap_every_ms - gap_ms;
+		const bool in_gap = gap_every_ms > 0 && t / 1000.0 >= gap_after_ms &&
+							fmod(t / 1000.0 - gap_after_ms, gap_every_ms) < gap_ms;
 		if (t >= next_sof) {
 			fn = (fn + 1) & 0x7ff;
 			sim_usb.FNR = fn;
@@ -131,6 +136,18 @@ int main(int argc, char **argv)
 			}
 			if (!in_gap) {
 				pending_sof = t + lat;
+			}
+		}
+		if (!in_gap) {
+			gap_start = -1;
+		} else if (gap_start < 0) {
+			gap_start = t;
+		} else if (t - gap_start > 50000 && fmod(t, 1000.0) < dt) {
+			/* 50 ms into a gap (SOF timeout 20 ms) the published lock must be off */
+			struct hsi_trim_status gs;
+			hsi_trim_get_status(&gs);
+			if (gs.locked) {
+				stale_lock++;
 			}
 		}
 		/* the SOF interrupt can't run while the ISR is busy with a burst */
@@ -182,7 +199,8 @@ int main(int argc, char **argv)
 
 	struct hsi_trim_status s;
 	hsi_trim_get_status(&s);
-	printf("worst2nd=%.0f ppm best=%.0f peak=%.0f initial=%.0f over=%.0fms trim=%d adj=%u und=%u lock=%d step=%d\n",
-		   worst, best, peak, initial, over_us / 1000, s.trim, s.adjustments, s.undone, s.locked, s.step_ppm);
+	printf("worst2nd=%.0f ppm best=%.0f peak=%.0f initial=%.0f over=%.0fms trim=%d adj=%u bnd=%u lock=%d held=%d step=%d%s stalelock=%d\n",
+		   worst, best, peak, initial, over_us / 1000, s.trim, s.adjustments, s.boundary, s.locked,
+		   s.held, s.step_ppm, s.step_measured ? "" : "~", stale_lock);
 	return 0;
 }

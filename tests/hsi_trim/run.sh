@@ -29,7 +29,7 @@ gcc -O2 -Wall -Werror -I "$out/inc" -o "$out/sim" \
 	"$dir/sim.c" "$root/src/device/hsi_trim_g4.c" -lm
 
 fail=0
-# run "description" limit peak_allow  e0 step jitter outlier_p seconds seed [drift burst_ms burst_us host_ppm poll_us gap_every_ms gap_ms factory_cal jump_ppm cal_visible]
+# run "description" limit peak_allow  e0 step jitter outlier_p seconds seed [drift burst_ms burst_us host_ppm poll_us gap_every_ms gap_ms factory_cal jump_ppm cal_visible gap_after_ms]
 #   limit:      worst error over the second half <= best reachable + limit
 #   peak_allow: worst error over the whole run <= initial error + peak_allow
 #               (how much worse than the start the controller may make it
@@ -45,8 +45,30 @@ run() {
 	peak=$(echo "$res" | sed -n 's/.* peak=\([0-9]*\) .*/\1/p')
 	initial=$(echo "$res" | sed -n 's/.* initial=\([0-9]*\) .*/\1/p')
 	over=$(echo "$res" | sed -n 's/.* over=\([0-9]*\)ms .*/\1/p')
+	stale=$(echo "$res" | sed -n 's/.* stalelock=\([0-9]*\).*/\1/p')
 	if [ "$worst" -le $((best + limit)) ] && [ "$peak" -le $((initial + peak_allow)) ] &&
-	   [ "$over" -le "$OVER_MAX_MS" ]; then
+	   [ "$over" -le "$OVER_MAX_MS" ] && [ "$stale" -eq 0 ]; then
+		verdict=ok
+	else
+		verdict=FAIL; fail=1
+	fi
+	printf '%-4s %-38s %s\n' "$verdict" "$desc" "$res"
+}
+
+# run_hold: HSICAL readback doesn't follow the trim. The first step must be
+# undone at once and adjusting stop: trim back at the start value (64),
+# never worse than the initial error, status held
+run_hold() {
+	desc=$1; shift
+	res=$("$out/sim" "$@")
+	adj=$(echo "$res" | sed -n 's/.* adj=\([0-9]*\) .*/\1/p')
+	tr=$(echo "$res" | sed -n 's/.* trim=\([0-9]*\) .*/\1/p')
+	held=$(echo "$res" | sed -n 's/.* held=\([0-9]*\) .*/\1/p')
+	peak=$(echo "$res" | sed -n 's/.* peak=\([0-9]*\) .*/\1/p')
+	initial=$(echo "$res" | sed -n 's/.* initial=\([0-9]*\) .*/\1/p')
+	stale=$(echo "$res" | sed -n 's/.* stalelock=\([0-9]*\).*/\1/p')
+	if [ "$adj" -le 1 ] && [ "$tr" -eq 64 ] && [ "$held" -eq 1 ] &&
+	   [ "$peak" -le "$initial" ] && [ "$stale" -eq 0 ]; then
 		verdict=ok
 	else
 		verdict=FAIL; fail=1
@@ -65,8 +87,8 @@ run_noadj() {
 
 # wrong-way steps while learning an inverted direction: 2 steps
 INV=6600
-# a step across a calibration boundary, undone by the large-step fallback
-# (no HSICAL readback): about two 256 ms windows plus the next poll
+# time allowed more than two steps worse than the start: with HSICAL
+# readback checked, no case should get there except through drift
 OVER_MAX_MS=1200
 #                                          limit  peak    e0     step jit  outl  s  seed drift burst_ms burst_us host poll gap_every gap cal jump visible
 run "+0.9% fast, 0.3% step"                1800     0   9000   3000  20 0.001 30 1
@@ -94,14 +116,15 @@ run "boundary just below: cal 61, fast"    1800  $INV  12000  -3000  20 0.001 60
 run "start on a boundary: cal 128, slow"   1800     0  -9000   3000  20 0.001 60 20 0 0 0 0 100 0 0 128 80000 1
 run "start on a boundary: cal 128, fast"   1800     0   9000   3000  20 0.001 60 21 0 0 0 0 100 0 0 128 40000 1
 run "review case, readback: cal 62"        1800  $INV   9000  -3000  20 0.001 90 24 0 0 0 0 100 0 0 62 80000 1
-# HSICAL readback not changing: only the large-step fallback protects, with
-# a transient of up to the jump for about a second
-run "boundary, no readback: cal 66, slow"  1800 90000 -12000   3000  20 0.001 90 22 0 0 0 0 100 0 0 66 60000 0
-run "boundary, no readback: cal 61, fast"  1800 90000  12000  -3000  20 0.001 90 23 0 0 0 0 100 0 0 61 40000 0
-run "review case, no readback: cal 62"     1800 90000   9000  -3000  20 0.001 90 24 0 0 0 0 100 0 0 62 80000 0
-# no readback and a 12 s gap right after the crossing (second review, N3):
-# it falls back to the start trim, so no worse than untrimmed (best + 3000)
-run "no readback, crossing, 12 s gaps"     3000 90000  -9000   3000  20 0.001 200 27 0 0 0 0 100 13000 12000 62 80000 0
+# HSICAL readback not following the trim (worst case, not expected on
+# silicon): the first step is undone at once and adjusting stops
+run_hold "no readback: cal 66, slow"                  -12000   3000  20 0.001 90 22 0 0 0 0 100 0 0 66 60000 0
+run_hold "no readback: cal 61, fast"                   12000  -3000  20 0.001 90 23 0 0 0 0 100 0 0 61 40000 0
+run_hold "no readback: review case, cal 62"             9000  -3000  20 0.001 90 24 0 0 0 0 100 0 0 62 80000 0
+run_hold "no readback: far from a boundary"             9000   3000  20 0.001 60 28 0 0 0 0 100 0 0 100 60000 0
+run_hold "no readback: 12 s gaps"                      -9000   3000  20 0.001 200 27 0 0 0 0 100 13000 12000 62 80000 0
+# third review: 1.1 s of SOFs, then 400 ms on / 300 ms off, frozen readback
+run_hold "no readback: 1.1 s, then 400/300 ms gaps"     9000  -3000  20 0.001 60 29 0 0 0 0 100 700 300 62 80000 0 1100
 # stale lock after gaps (review #12): 800 ms on, 300 ms off, 100 ppm/s drift
 run "gaps + 100 ppm/s drift"               2200   300   9000   3000  20 0.001 90 25 100 0 0 0 100 1100 300
 run "everything at once"                   1800  $INV  -9000  -3000 100 0.005 120 14 10 500 2000 200 1000

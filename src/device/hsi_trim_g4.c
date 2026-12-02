@@ -51,8 +51,10 @@
  * the effective calibration code (HSICAL, factory value plus HSITRIM) is a
  * multiple of 64: there one step moves HSI16 4-8% the other way. So:
  * - never let HSICAL leave the block of 64 it started in: don't step if
- *   HSICAL + step would cross (HSICAL follows HSITRIM one for one, RM0440),
- *   and after each write read HSICAL back and undo the step if it crossed;
+ *   HSICAL + step would cross (HSICAL follows HSITRIM one for one, RM0440);
+ * - after each write, read HSICAL back. If it isn't exactly the expected
+ *   value, the prediction above can't be trusted: undo the step and stop
+ *   adjusting for this boot (status "held"; the trim stays where it was);
  * - as a second line of defence, undo any step whose measured effect is
  *   implausibly large, and don't try that direction again from there;
  * - an error so large it can't be a sane HSI16 (> MAX_ERR_PPM) is never
@@ -140,6 +142,18 @@ static void hsi_trim_write(uint8_t trim)
 	__HAL_RCC_HSI_CALIBRATIONVALUE_ADJUST((uint32_t)trim);
 }
 
+/* HSICAL reads `expected` (allowing a few reads for it to update) */
+static bool hsi_cal_is(uint8_t expected)
+{
+	for (unsigned int i = 0; i < 64; i++) {
+		if (hsi_cal_read() == expected) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 /* Called from the USB interrupt on every SOF. */
 void hsi_trim_sof(void)
 {
@@ -195,7 +209,10 @@ static void hsi_trim_restart(void)
 static void hsi_trim_abort(void)
 {
 	hsi_trim_restart();
-	st.status.locked = false;
+	if (st.status.locked) {
+		st.status.locked = false;
+		hsi_trim_publish();
+	}
 }
 
 /*
@@ -216,7 +233,7 @@ static void hsi_trim_back_to_start(void)
 	hsi_trim_write(st.trim_reset);
 	st.step_pending = false;
 	st.flip_votes = 0;
-	st.status.undone++;
+	st.status.boundary++;
 	hsi_trim_restart();
 }
 
@@ -236,7 +253,7 @@ static void hsi_trim_undo_step(void)
 
 	st.step_pending = false;
 	st.flip_votes = 0;
-	st.status.undone++;
+	st.status.boundary++;
 	hsi_trim_restart();
 }
 
@@ -244,7 +261,8 @@ static void hsi_trim_step(int32_t err)
 {
 	/* err > 0: HSI16 too fast, so move against "direction" */
 	const int8_t step = (err > 0) ? -st.direction : st.direction;
-	const int32_t trim = (int32_t)hsi_trim_read() + step;
+	const uint8_t old_trim = hsi_trim_read();
+	const int32_t trim = (int32_t)old_trim + step;
 	const int32_t cal = (int32_t)hsi_cal_read() + step;
 
 	if (trim < st.trim_min || trim > st.trim_max) {
@@ -259,22 +277,31 @@ static void hsi_trim_step(int32_t err)
 			st.trim_min = (uint8_t)(trim + 1);
 		}
 		hsi_trim_keep_start_in_range();
+		st.status.boundary++;
 		return;
 	}
 
 	hsi_trim_write((uint8_t)trim);
+	st.status.adjustments++;
+
+	/*
+	 * HSICAL must have moved by exactly the step. If not, the boundary
+	 * prediction can't be trusted (and the step may have crossed one):
+	 * undo it and stop adjusting.
+	 */
+	if (!hsi_cal_is((uint8_t)cal)) {
+		hsi_trim_write(old_trim);
+		st.status.held = true;
+		st.step_pending = false;
+		st.flip_votes = 0;
+		hsi_trim_restart();
+		return;
+	}
 
 	st.err_before_step = err;
 	st.last_step = step;
 	st.step_tick = HAL_GetTick();
 	st.step_pending = true;
-	st.status.adjustments++;
-
-	/* crossed into another block of 64 calibration codes: undo at once */
-	if (hsi_cal_read() / CAL_BLOCK != st.cal_block) {
-		hsi_trim_undo_step();
-		return;
-	}
 
 	/* the current window straddles the change, measure afresh */
 	hsi_trim_restart();
@@ -309,6 +336,7 @@ static bool hsi_trim_learn(int32_t err_after)
 	}
 	st.flip_votes = 0;
 	st.status.step_ppm = (st.status.step_ppm + size) / 2;
+	st.status.step_measured = true;
 
 	return true;
 }
@@ -355,7 +383,9 @@ static void hsi_trim_evaluate(int32_t err)
 	}
 
 	st.status.locked = false;
-	hsi_trim_step(avg);
+	if (!st.status.held) {
+		hsi_trim_step(avg);
+	}
 }
 
 void hsi_trim_poll(void)

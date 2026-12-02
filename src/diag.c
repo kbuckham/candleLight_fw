@@ -24,16 +24,18 @@
  */
 
 /*
- * Example: "ovf=0 up=1234s trim=66/64 cal=98 err=+812@0s step=3100 lock=1 adj=2 und=0 rst=PIN,SFT"
+ * Example: "ovf=0 up=1234s trim=66/64 cal=98 err=+812@0s step=3100 lock=1 adj=2 bnd=0 rst=PIN,SFT"
  * With the trim off (cmake -DAPPLOCATION_HSI_TRIM=OFF): "... trim=off cal=96 rst=..."
  *
  * rst:  reset cause(s) of this boot (SFT alone = fault reset)
  * up:   seconds since boot
  * trim: HSITRIM now / at start; cal: HSICAL (factory value + trim); err: last HSI16 error in ppm (+ = fast)
  *       and how many seconds ago it was measured;
- * step: learned ppm per trim unit; lock: error within the dead band;
- * adj:  trim changes since boot; und: of those, undone (calibration
- *       discontinuity)
+ * step: learned ppm per trim unit ("~" before it: not learned yet, the initial
+ *       guess); lock: error within the dead band, "hold" if adjusting stopped
+ *       because HSICAL didn't follow a trim write;
+ * adj:  trim changes since boot; bnd: steps refused or undone at a
+ *       calibration boundary
  * ovf:  CAN RX FIFO overflows since boot (all channels)
  */
 
@@ -159,14 +161,18 @@ void diag_format(char *buf, size_t size, const USBD_GS_CAN_HandleTypeDef *hcan)
 	} else {
 		out_str(&o, "?");
 	}
-	out_str(&o, " step=");
+	out_str(&o, trim.step_measured ? " step=" : " step=~");
 	out_int(&o, trim.step_ppm, false);
-	out_str(&o, " lock=");
-	out_int(&o, trim.locked, false);
+	if (trim.held) {
+		out_str(&o, " lock=hold");
+	} else {
+		out_str(&o, " lock=");
+		out_int(&o, trim.locked, false);
+	}
 	out_str(&o, " adj=");
 	out_int(&o, (int32_t)trim.adjustments, false);
-	out_str(&o, " und=");
-	out_int(&o, (int32_t)trim.undone, false);
+	out_str(&o, " bnd=");
+	out_int(&o, (int32_t)trim.boundary, false);
 #else
 	out_str(&o, " trim=off cal=");
 	out_int(&o, (int32_t)((RCC->ICSCR & RCC_ICSCR_HSICAL_Msk) >> RCC_ICSCR_HSICAL_Pos), false);

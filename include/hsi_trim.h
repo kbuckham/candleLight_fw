@@ -37,9 +37,11 @@ struct hsi_trim_status {
 	bool valid;            /* at least one measurement done */
 	bool locked;           /* last error within the dead band */
 	int32_t err_ppm;       /* last measured HSI16 error, + = fast */
+	bool held;             /* HSICAL didn't follow a trim write: adjusting stopped */
+	bool step_measured;    /* step_ppm learned from a step (else the initial guess) */
 	int32_t step_ppm;      /* estimated effect of one trim step */
 	uint32_t adjustments;  /* trim changes since start */
-	uint32_t undone;       /* steps undone (calibration discontinuity) */
+	uint32_t boundary;     /* steps refused or undone at a calibration boundary */
 	uint32_t measured_tick; /* HAL tick of the last measurement */
 };
 
