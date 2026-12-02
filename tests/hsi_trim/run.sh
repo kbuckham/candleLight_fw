@@ -19,8 +19,15 @@
 set -e
 dir=$(dirname "$0")
 root="$dir/../.."
-out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
+tmp=${TMPDIR:-/tmp}
+out=$(mktemp -d "$tmp/hsi_trim.XXXXXX")
+cleanup() {
+	# only the directory mktemp made: absolute, directly under $tmp
+	case "$out" in
+	/*/hsi_trim.??????) [ "$(dirname "$out")" = "$tmp" ] && rm -rf -- "$out" ;;
+	esac
+}
+trap cleanup EXIT
 
 # the real hsi_trim.h, next to the mock config.h/HAL headers
 mkdir "$out/inc"

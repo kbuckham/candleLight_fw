@@ -29,7 +29,7 @@ Based on upstream candleLight `master` (3e0a95d, 2026-11-25). Compared with the 
 | Watchdog (about 1 s) and a reset instead of a hang on a fault, when a reset is safe (see above) | Any lock-up recovers by itself |
 | Smaller fixes: vector table set after a ROM "leave DFU" jump; TSEG1 of 256 no longer truncated; AHB clock settles 1 µs at /2 before going to 160 MHz; frames from the host with a DLC above 15 are dropped | From the reviews |
 | Bus-off and error state can't be committed, or a recovery restart the controller, after the host closed the channel or USB suspended it; a status frame that found no free buffer is sent later instead of lost, and the recovery doesn't wait for it | A stale bus-off recovery could put a closed channel back on the bus (ACKing) before the host reopened it |
-| Bus-off recovery follows the controller: only a controller halted in bus-off is restarted, "restarted" is reported when it actually leaves bus-off, and leaving bus-off cancels a pending restart. Host test: `tests/can_recovery/run.sh` | A restart timer could restart a healthy channel (e.g. after a resume from bus-off), dropping frames already echoed; "restarted" could reach the host while still bus-off (slow bus, or held dominant) |
+| Bus-off recovery follows the controller: only a controller halted in bus-off is restarted, "restarted" is reported when it actually leaves bus-off, leaving bus-off cancels a pending restart, and a second bus-off after a restart is reported again (so a host doing its own recovery asks again). Bus errors aren't reported while bus-off: the M_CAN marks each step of its recovery as a bit error. Host test: `tests/can_recovery/run.sh` | A restart timer could restart a healthy channel (e.g. after a resume from bus-off), dropping frames already echoed; "restarted" could reach the host while still bus-off (slow bus, or held dominant) |
 | RX error-passive reported as such in the state frame | The 7-bit RX error counter never reaches 128; the separate RX-passive bit is now used |
 | RX FIFO overflow reported to the host (`GS_CAN_FLAG_OVERFLOW`) | Lost frames are visible: Linux counts them, Nightrider warns |
 | Diagnostics string (USB string index 0xE1) | Reset cause, clock trim and error, overflows, uptime for bench tests |
@@ -106,6 +106,8 @@ Options (add to the `cmake` line):
   - `error`: programming fails after `OPTR` was written; nothing is stored.
   - `noreload`: the option bytes are stored, but the reload is skipped, so that boot runs on the old values.
   - `mark`: normal, but the Work LED turns on just before programming starts, as a scope trigger for the power-cut test.
+
+Only the release build is called `applocation_g431_fw.bin`. With any option above, the file is named after it, e.g. `applocation_g431_fw-trimoff.bin`, `-bench80mhz.bin`, `-benchob-error.bin`. Options stay in the CMake cache, so use a separate build directory for each variant (`-B build-trimoff`, ...).
 
 ## Flash
 1. **Back up first,** with the board in the ROM bootloader (BOOT0 jumper/pads fitted while plugging in). This only works if readout protection is off:

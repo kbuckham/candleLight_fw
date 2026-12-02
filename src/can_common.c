@@ -665,9 +665,11 @@ static void can_update_state(struct can_channel *channel, uint32_t run)
 		} else if (channel->bus_off_recovering && can_drv_bus_off_halted(channel)) {
 			/*
 			 * Halted again after a restart: it recovered and went
-			 * bus-off again between two reads. The host hasn't been
-			 * told it recovered, so no new report.
+			 * bus-off again between two reads. Report the new
+			 * bus-off: a host that handles recovery itself needs
+			 * it to ask for another restart.
 			 */
+			channel->report_owed = CAN_REPORT_BUS_OFF;
 			channel->bus_off_recovering = false;
 		}
 
@@ -773,7 +775,13 @@ void CAN_HandleError(USBD_GS_CAN_HandleTypeDef *hcan, can_data_t *channel)
 		can_report(hcan, channel, session, run, CAN_REPORT_RESTARTED);
 	} else if (channel->report_owed & CAN_REPORT_STATE) {
 		can_report(hcan, channel, session, run, CAN_REPORT_STATE);
-	} else if (can_bus_error_pending(channel)) {
+	} else if (channel->state != GS_CAN_STATE_BUS_OFF && can_bus_error_pending(channel)) {
+		/*
+		 * Not while bus-off: during the recovery sequence the M_CAN
+		 * sets LEC to Bit0Error for each 11 recessive bits it sees,
+		 * which is progress, not an error. The read that sees it leave
+		 * bus-off owes RESTARTED, so it doesn't get here either.
+		 */
 		can_handle_bus_error(hcan, channel, session, run);
 	}
 

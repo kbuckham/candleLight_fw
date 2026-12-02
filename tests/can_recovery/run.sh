@@ -5,8 +5,15 @@
 set -e
 dir=$(dirname "$0")
 root="$dir/../.."
-out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
+tmp=${TMPDIR:-/tmp}
+out=$(mktemp -d "$tmp/can_recovery.XXXXXX")
+cleanup() {
+	# only the directory mktemp made: absolute, directly under $tmp
+	case "$out" in
+	/*/can_recovery.??????) [ "$(dirname "$out")" = "$tmp" ] && rm -rf -- "$out" ;;
+	esac
+}
+trap cleanup EXIT
 
 # The real headers next to the mocks: quoted includes search the including
 # header's own directory first, so the mock config.h must sit beside them.

@@ -439,7 +439,7 @@ endfunction()
 option(APPLOCATION_HSI_TRIM "G431 targets: trim HSI16 against USB SOF (OFF: factory trim, for a baseline)" ON)
 option(APPLOCATION_BENCH_80MHZ "G431 targets, bench only: SYSCLK 80 MHz and no HSI16 trim, for a manual HSITRIM sweep" OFF)
 set(APPLOCATION_BENCH_OB "" CACHE STRING "G431 targets, bench only: option-byte fault injection (error, noreload or mark; see device_g4.c)")
-if (APPLOCATION_BENCH_OB)
+if (NOT APPLOCATION_BENCH_OB STREQUAL "")
 	if (NOT APPLOCATION_BENCH_OB MATCHES "^(error|noreload|mark)$")
 		message(FATAL_ERROR "APPLOCATION_BENCH_OB must be error, noreload or mark")
 	endif()
@@ -463,8 +463,35 @@ function(add_g431_target TGTNAME)
 	if (APPLOCATION_BENCH_80MHZ)
 		target_compile_definitions(${TGTNAME}_fw PRIVATE APPLOCATION_BENCH_80MHZ APPLOCATION_NO_HSI_TRIM)
 	endif()
-	if (APPLOCATION_BENCH_OB)
+	if (NOT APPLOCATION_BENCH_OB STREQUAL "")
 		target_compile_definitions(${TGTNAME}_fw PRIVATE APPLOCATION_BENCH_OB_${APPLOCATION_BENCH_OB_UPPER})
+	endif()
+
+	# Only the release build is called <target>_fw.bin. A baseline or
+	# bench build is renamed after its options (the options stay in the
+	# CMake cache), so it can't be mistaken for, or overwrite, a release.
+	set(variant "")
+	if (NOT APPLOCATION_HSI_TRIM)
+		string(APPEND variant "-trimoff")
+	endif()
+	if (APPLOCATION_BENCH_80MHZ)
+		string(APPEND variant "-bench80mhz")
+	endif()
+	if (NOT APPLOCATION_BENCH_OB STREQUAL "")
+		string(APPEND variant "-benchob-${APPLOCATION_BENCH_OB}")
+	endif()
+	if (variant)
+		add_custom_command(TARGET ${TGTNAME}_fw POST_BUILD
+			WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+			COMMAND ${CMAKE_COMMAND} -E rename ${TGTNAME}_fw.bin ${TGTNAME}_fw${variant}.bin
+			COMMENT "not a release build: ${TGTNAME}_fw${variant}.bin"
+		)
+		if (DFU_SUFFIX_EXECUTABLE)
+			add_custom_command(TARGET ${TGTNAME}_fw POST_BUILD
+				WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+				COMMAND ${CMAKE_COMMAND} -E rename ${TGTNAME}_fw.dfu ${TGTNAME}_fw${variant}.dfu
+			)
+		endif()
 	endif()
 endfunction()
 
