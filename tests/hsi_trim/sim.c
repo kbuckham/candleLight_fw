@@ -107,7 +107,7 @@ int main(int argc, char **argv)
 	uint16_t fn = 0;
 	double next_sof = sof_period, next_poll = 0, pending_sof = -1;
 	double next_burst = burst_every_ms > 0 ? burst_every_ms * 1000 : -1, burst_end = -1;
-	double worst = 0, peak = 0;
+	double worst = 0, peak = 0, over_us = 0;
 	const double initial = fabs((freq(0) * (1.0 + host) - 1.0) * 1e6);
 
 	while (t < seconds * 1e6) {
@@ -147,6 +147,14 @@ int main(int argc, char **argv)
 		if (e > peak) {
 			peak = e;
 		}
+		/*
+		 * time spent clearly worse than at the start (beyond two wrong-way
+		 * steps), counted only while SOFs flow: in a gap (USB suspend) the
+		 * firmware has CAN paused, off the bus
+		 */
+		if (e > initial + 6600 && !in_gap) {
+			over_us += dt;
+		}
 		if (t > seconds * 1e6 / 2 && e > worst) {
 			worst = e;
 		}
@@ -174,7 +182,7 @@ int main(int argc, char **argv)
 
 	struct hsi_trim_status s;
 	hsi_trim_get_status(&s);
-	printf("worst2nd=%.0f ppm best=%.0f peak=%.0f initial=%.0f trim=%d adj=%u und=%u lock=%d step=%d\n",
-		   worst, best, peak, initial, s.trim, s.adjustments, s.undone, s.locked, s.step_ppm);
+	printf("worst2nd=%.0f ppm best=%.0f peak=%.0f initial=%.0f over=%.0fms trim=%d adj=%u und=%u lock=%d step=%d\n",
+		   worst, best, peak, initial, over_us / 1000, s.trim, s.adjustments, s.undone, s.locked, s.step_ppm);
 	return 0;
 }

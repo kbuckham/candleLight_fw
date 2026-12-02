@@ -163,6 +163,20 @@ static void hsi_trim_publish(void)
 	restore_irq(was_irq_enabled);
 }
 
+/*
+ * Narrowing the allowed range never excludes the start value, so going back
+ * to it is always allowed and trim_min <= trim_reset <= trim_max holds.
+ */
+static void hsi_trim_keep_start_in_range(void)
+{
+	if (st.trim_min > st.trim_reset) {
+		st.trim_min = st.trim_reset;
+	}
+	if (st.trim_max < st.trim_reset) {
+		st.trim_max = st.trim_reset;
+	}
+}
+
 /* start a new measurement window (e.g. after a trim change) */
 static void hsi_trim_restart(void)
 {
@@ -197,6 +211,7 @@ static void hsi_trim_back_to_start(void)
 	} else {
 		st.trim_min = st.trim_reset;
 	}
+	hsi_trim_keep_start_in_range();
 
 	hsi_trim_write(st.trim_reset);
 	st.step_pending = false;
@@ -217,6 +232,7 @@ static void hsi_trim_undo_step(void)
 	} else {
 		st.trim_min = back;
 	}
+	hsi_trim_keep_start_in_range();
 
 	st.step_pending = false;
 	st.flip_votes = 0;
@@ -242,6 +258,7 @@ static void hsi_trim_step(int32_t err)
 		} else {
 			st.trim_min = (uint8_t)(trim + 1);
 		}
+		hsi_trim_keep_start_in_range();
 		return;
 	}
 

@@ -1081,14 +1081,23 @@ void USBD_GS_CAN_SendToHost(USBD_HandleTypeDef *pdev)
 /*
  * The host cleared ENDPOINT_HALT on one of our bulk endpoints, e.g. WinUSB's
  * WinUsb_ResetPipe() or libusb_clear_halt(). Runs in the USB interrupt,
- * after the HAL has reset the endpoint:
- * - IN: the HAL set it to NAK, so a transfer in flight is abandoned and
- *   DataIn will never come for it. Return the frame to the pool, or nothing
- *   would ever be sent to the host again.
- * - OUT: the HAL set it to VALID with whatever buffer it had. Stop it and
- *   arm it only with a buffer we own.
+ * after the HAL has reset the endpoint.
+ *
+ * Only the USB FS peripheral (F0, G4) needs this; on OTG (F4) clearing the
+ * halt leaves a transfer armed and DataIn still comes.
+ *
+ * IN: the HAL set the endpoint to NAK, so a transfer in flight is abandoned
+ * and DataIn will never come for it, or nothing would ever be sent to the
+ * host again. If its last packet was already acknowledged (completion
+ * pending, handled right after this), it was delivered: free it. Otherwise
+ * queue it to be sent again first; the host reset its data toggle too, and a
+ * lost TX echo would leave the host waiting for it.
+ *
+ * OUT (single-buffered only): the HAL set it to VALID with whatever buffer
+ * it had. Stop it and arm it only with a buffer we own. The double-buffered
+ * case is left as upstream (the HAL's own handling).
  */
-void USBD_GS_CAN_EndpointHaltCleared(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
+void USBD_GS_CAN_EndpointHaltCleared(USBD_HandleTypeDef *pdev, uint8_t __maybe_unused ep_addr)
 {
 	USBD_GS_CAN_HandleTypeDef *hcan = pdev->pClassData;
 
@@ -1096,20 +1105,46 @@ void USBD_GS_CAN_EndpointHaltCleared(USBD_HandleTypeDef *pdev, uint8_t ep_addr)
 		return;
 	}
 
-	if (ep_addr == GSUSB_ENDPOINT_IN) {
-		usbd_gs_can_purge_to_host_buf(hcan);
-	} else if (ep_addr == GSUSB_ENDPOINT_OUT) {
 #if defined(USB) || defined(USB_DRD_FS)
+	if (ep_addr == GSUSB_ENDPOINT_IN) {
+		bool was_irq_enabled = disable_irq();
+		struct gs_host_frame_object *frame_object = hcan->to_host_buf;
+
+		if (frame_object) {
+			bool delivered = false;
+# if defined(USB)
+			PCD_HandleTypeDef *hpcd = pdev->pData;
+			const uint8_t epnum = GSUSB_ENDPOINT_IN & 0x7FU;
+			const PCD_EPTypeDef *ep = &hpcd->IN_ep[epnum];
+
+			/* xfer_len still includes the packet just sent */
+			delivered = (PCD_GET_ENDPOINT(hpcd->Instance, epnum) & USB_EP_CTR_TX) &&
+						ep->xfer_len <= PCD_GET_EP_TX_CNT(hpcd->Instance, epnum);
+# endif
+			hcan->to_host_buf = NULL;
+			if (delivered) {
+				list_add_tail(&frame_object->list, &hcan->list_frame_pool);
+			} else {
+				list_add(&frame_object->list, &hcan->list_to_host);
+			}
+		}
+		restore_irq(was_irq_enabled);
+	}
+#endif
+
+#if (defined(USB) || defined(USB_DRD_FS)) && !USBD_GS_CAN_OUT_DOUBLE_BUFFERED
+	if (ep_addr == GSUSB_ENDPOINT_OUT) {
 		PCD_SET_EP_RX_STATUS(((PCD_HandleTypeDef *)pdev->pData)->Instance,
 							 GSUSB_ENDPOINT_OUT,
 							 USB_EP_RX_NAK);
-#endif
+
 		bool was_irq_enabled = disable_irq();
 		USBD_GS_Prefill_RX_Buffers(hcan);
 		if (usbd_gs_can_rx_buffers_owned(hcan))
 			USBD_GS_CAN_PrepareReceive(pdev);
 		restore_irq(was_irq_enabled);
 	}
+#endif
 }
 
 bool USBD_GS_CAN_DfuDetachRequested(USBD_HandleTypeDef *pdev)

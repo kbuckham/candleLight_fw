@@ -34,6 +34,9 @@ fail=0
 #   peak_allow: worst error over the whole run <= initial error + peak_allow
 #               (how much worse than the start the controller may make it
 #               on the way, e.g. wrong-way steps while learning the direction)
+#   and in every case: at most OVER_MAX_MS in total spent more than 6600 ppm
+#   worse than the initial error while SOFs flow (bounds the transient after
+#   a discontinuity; during a SOF gap, i.e. USB suspend, CAN is paused)
 run() {
 	desc=$1; limit=$2; peak_allow=$3; shift 3
 	res=$("$out/sim" "$@")
@@ -41,7 +44,9 @@ run() {
 	best=$(echo "$res" | sed -n 's/.* best=\([0-9]*\) .*/\1/p')
 	peak=$(echo "$res" | sed -n 's/.* peak=\([0-9]*\) .*/\1/p')
 	initial=$(echo "$res" | sed -n 's/.* initial=\([0-9]*\) .*/\1/p')
-	if [ "$worst" -le $((best + limit)) ] && [ "$peak" -le $((initial + peak_allow)) ]; then
+	over=$(echo "$res" | sed -n 's/.* over=\([0-9]*\)ms .*/\1/p')
+	if [ "$worst" -le $((best + limit)) ] && [ "$peak" -le $((initial + peak_allow)) ] &&
+	   [ "$over" -le "$OVER_MAX_MS" ]; then
 		verdict=ok
 	else
 		verdict=FAIL; fail=1
@@ -60,6 +65,9 @@ run_noadj() {
 
 # wrong-way steps while learning an inverted direction: 2 steps
 INV=6600
+# a step across a calibration boundary, undone by the large-step fallback
+# (no HSICAL readback): about two 256 ms windows plus the next poll
+OVER_MAX_MS=1200
 #                                          limit  peak    e0     step jit  outl  s  seed drift burst_ms burst_us host poll gap_every gap cal jump visible
 run "+0.9% fast, 0.3% step"                1800     0   9000   3000  20 0.001 30 1
 run "trim direction inverted"              1800  $INV   9000  -3000  20 0.001 60 2

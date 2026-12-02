@@ -504,8 +504,27 @@ void can_lec_error_to_frame(struct gs_host_frame *frame, const uint8_t lec)
 	}
 }
 
+/*
+ * Queue an error/status frame for the host, unless the USB interrupt stopped
+ * the channel since `session` was read (see CAN_SendFrame()).
+ */
+static void can_queue_status_frame(USBD_GS_CAN_HandleTypeDef *hcan,
+								   const struct can_channel *channel,
+								   struct gs_host_frame_object *frame_object,
+								   uint32_t session)
+{
+	bool was_irq_enabled = disable_irq();
+	if (channel->session != session) {
+		list_add_tail(&frame_object->list, &hcan->list_frame_pool);
+	} else {
+		list_add_tail(&frame_object->list, &hcan->list_to_host);
+	}
+	restore_irq(was_irq_enabled);
+}
+
 static void can_handle_bus_error(USBD_GS_CAN_HandleTypeDef *hcan, const struct can_channel *channel)
 {
+	const uint32_t session = channel->session;
 	struct gs_host_frame_object *frame_object = gs_host_frame_object_get_locked(hcan);
 	if (!frame_object)
 		return;
@@ -515,7 +534,7 @@ static void can_handle_bus_error(USBD_GS_CAN_HandleTypeDef *hcan, const struct c
 	can_prepare_error_frame(channel, frame);
 	bool handled = can_drv_handle_bus_error(channel, frame);
 	if (handled) {
-		list_add_tail_locked(&frame_object->list, &hcan->list_to_host);
+		can_queue_status_frame(hcan, channel, frame_object, session);
 	} else {
 		list_add_locked(&frame_object->list, &hcan->list_frame_pool);
 	}
@@ -546,6 +565,7 @@ void can_schedule_bus_off_recovery(struct can_channel *channel, const uint32_t d
 
 static void can_handle_state_change(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
 {
+	const uint32_t session = channel->session;
 	struct gs_host_frame_object *frame_object = gs_host_frame_object_get_locked(hcan);
 	if (!frame_object)
 		return;
@@ -565,7 +585,7 @@ static void can_handle_state_change(USBD_GS_CAN_HandleTypeDef *hcan, struct can_
 		can_drv_handle_bus_error(channel, frame);
 	}
 
-	list_add_tail_locked(&frame_object->list, &hcan->list_to_host);
+	can_queue_status_frame(hcan, channel, frame_object, session);
 }
 
 static bool can_state_change_pending(struct can_channel *channel)
@@ -584,6 +604,7 @@ static bool can_state_change_pending(struct can_channel *channel)
 
 static void can_handle_bus_off_recovery(USBD_GS_CAN_HandleTypeDef *hcan, struct can_channel *channel)
 {
+	const uint32_t session = channel->session;
 	can_drv_handle_bus_off_recovery(channel);
 
 	channel->bus_off_restart = CAN_CHANNEL_BUS_OFF_RESTART_DISABLED;
@@ -597,7 +618,7 @@ static void can_handle_bus_off_recovery(USBD_GS_CAN_HandleTypeDef *hcan, struct 
 
 	frame->can_id |= CAN_ERR_RESTARTED;
 
-	list_add_tail_locked(&frame_object->list, &hcan->list_to_host);
+	can_queue_status_frame(hcan, channel, frame_object, session);
 }
 
 static bool can_bus_off_recovery_pending(const struct can_channel *channel)
