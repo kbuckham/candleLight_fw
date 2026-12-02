@@ -40,6 +40,13 @@
 /* RCC_CSR reset flags of this boot, saved before HAL_RCC_DeInit() clears them */
 static uint32_t reset_flags;
 
+/*
+ * FLASH_OPTR as loaded at this boot, saved before anything writes it: a
+ * write changes what OPTR reads back right away, but the chip keeps booting
+ * with the loaded values until the next option-byte reload.
+ */
+static uint32_t boot_optr;
+
 uint32_t device_reset_flags(void)
 {
 	return reset_flags;
@@ -59,6 +66,7 @@ void device_sysclock_config(void)
 	reset_flags = RCC->CSR & (RCC_CSR_LPWRRSTF | RCC_CSR_WWDGRSTF | RCC_CSR_IWDGRSTF |
 							  RCC_CSR_SFTRSTF | RCC_CSR_BORRSTF | RCC_CSR_PINRSTF |
 							  RCC_CSR_OBLRSTF);
+	boot_optr = FLASH->OPTR;
 
 	/*
 	 * Start from the reset clock state (HSI16, PLL off). After "dfu-util
@@ -179,16 +187,20 @@ void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef *hfdcan)
 }
 
 /*
- * True if the option bytes make every reset boot this firmware: BOOT0 taken
- * from nBOOT0 (not the PB8 pin) and nBOOT0 = 1. Only then is it safe to
- * reset on a hang or fault; otherwise a reset while the transceiver holds
- * PB8 high would start the ROM bootloader and leave the adapter offline.
+ * True if the option bytes this boot runs with make every reset boot this
+ * firmware: BOOT0 taken from nBOOT0 (not the PB8 pin) and nBOOT0 = 1. Only
+ * then is it safe to reset on a hang or fault; otherwise a reset while the
+ * transceiver holds PB8 high would start the ROM bootloader and leave the
+ * adapter offline.
+ *
+ * Uses the values loaded at boot, not the live register: a failed
+ * programming attempt (device_boot0_from_option_bytes()) can leave the
+ * wanted values in OPTR without them being in effect. A successful one ends
+ * in an option-byte reload, i.e. a new boot.
  */
 bool device_reset_is_safe(void)
 {
-	const uint32_t optr = FLASH->OPTR;
-
-	return !(optr & FLASH_OPTR_nSWBOOT0) && (optr & FLASH_OPTR_nBOOT0);
+	return !(boot_optr & FLASH_OPTR_nSWBOOT0) && (boot_optr & FLASH_OPTR_nBOOT0);
 }
 
 #ifdef CONFIG_BOOT0_FROM_OPTION_BYTES
@@ -222,7 +234,7 @@ bool device_reset_is_safe(void)
  */
 void device_boot0_from_option_bytes(void)
 {
-	const uint32_t optr = FLASH->OPTR;
+	const uint32_t optr = boot_optr;
 
 	if (device_reset_is_safe()) {
 		return; /* already set */
