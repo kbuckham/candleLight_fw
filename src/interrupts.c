@@ -25,21 +25,34 @@ THE SOFTWARE.
 */
 
 #include <stdint.h>
+#include <stdbool.h>
+
 #include "config.h"
 #include "hal_include.h"
+#include "watchdog.h"
 
 #ifdef CONFIG_RESET_ON_FAULT
+static volatile bool reset_on_fault;
+
+void fault_reset_enable(void)
+{
+	reset_on_fault = true;
+}
+
 /*
- * Reset instead of hanging forever. With a debugger attached, stop first
- * so the fault can be looked at.
+ * Reset instead of hanging forever, once main() has decided that a reset is
+ * safe (see device_reset_is_safe()). With a debugger attached, stop first so
+ * the fault can be looked at. (C_DEBUGEN can stay set after a debugger is
+ * unplugged, until the next power-up.)
  */
 static void fault_reset(void)
 {
-	if (CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) {
-		__asm__ ("BKPT");
+	if (reset_on_fault && !(CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk)) {
+		NVIC_SystemReset();
 	}
 
-	NVIC_SystemReset();
+	__asm__ ("BKPT");
+	while (1);
 }
 
 void NMI_Handler(void)

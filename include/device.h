@@ -35,6 +35,13 @@ void device_sysclock_config(void);
 
 #if defined(STM32G4)
 uint32_t device_reset_flags(void);
+bool device_reset_is_safe(void);
+#else
+/* BOOT0 is a separate pin on the other targets */
+static inline bool device_reset_is_safe(void)
+{
+	return true;
+}
 #endif
 
 #ifdef CONFIG_BOOT0_FROM_OPTION_BYTES

@@ -96,7 +96,15 @@ int main(void)
 		HAL_GPIO_TogglePin(LEDTX_GPIO_Port, LEDTX_Pin);
 	}
 
-	watchdog_init();
+	/*
+	 * Recover from hangs and faults by resetting, but only where a reset
+	 * comes back into this firmware (on MKS-style boards: only with BOOT0
+	 * taken from the option bytes).
+	 */
+	if (device_reset_is_safe()) {
+		watchdog_init();
+		fault_reset_enable();
+	}
 
 	while (1) {
 		watchdog_kick();

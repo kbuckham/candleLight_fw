@@ -31,6 +31,8 @@
  * branch multichannel), which has been used on the MKS CANable V2.0.
  */
 
+#include <stdbool.h>
+
 #include "config.h"
 #include "device.h"
 #include "hal_include.h"
@@ -91,11 +93,22 @@ void device_sysclock_config(void)
 		.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
 					 RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2,
 		.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK,
-		.AHBCLKDivider = RCC_SYSCLK_DIV1,
+		.AHBCLKDivider = RCC_SYSCLK_DIV2,
 		.APB1CLKDivider = RCC_HCLK_DIV1,
 		.APB2CLKDivider = RCC_HCLK_DIV1,
 	};
 	HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_4);
+
+	/*
+	 * RM0440 7.2.7: when switching to a SYSCLK above 80 MHz, run with AHB /2
+	 * for at least 1 us before going to /1. HAL_RCC_ClockConfig() goes
+	 * straight to /1, so switch at /2 and finish here. The loop takes well
+	 * over 1 us at 80 MHz (at least 4 cycles per iteration).
+	 */
+	for (volatile uint32_t i = 0; i < 100; i++) {
+	}
+	MODIFY_REG(RCC->CFGR, RCC_CFGR_HPRE, RCC_SYSCLK_DIV1);
+	SystemCoreClockUpdate();
 
 	RCC_PeriphCLKInitTypeDef PeriphClkInit = {
 		.PeriphClockSelection = RCC_PERIPHCLK_USB | RCC_PERIPHCLK_FDCAN,
@@ -160,6 +173,19 @@ void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef *hfdcan)
 	HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 }
 
+/*
+ * True if the option bytes make every reset boot this firmware: BOOT0 taken
+ * from nBOOT0 (not the PB8 pin) and nBOOT0 = 1. Only then is it safe to
+ * reset on a hang or fault; otherwise a reset while the transceiver holds
+ * PB8 high would start the ROM bootloader and leave the adapter offline.
+ */
+bool device_reset_is_safe(void)
+{
+	const uint32_t optr = FLASH->OPTR;
+
+	return !(optr & FLASH_OPTR_nSWBOOT0) && (optr & FLASH_OPTR_nBOOT0);
+}
+
 #ifdef CONFIG_BOOT0_FROM_OPTION_BYTES
 /*
  * On MKS-style boards PB8 is both BOOT0 and FDCAN1_RX, and the transceiver
@@ -182,17 +208,31 @@ void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef *hfdcan)
  * option-byte reload, which sets OBLRSTF, and a boot with OBLRSTF set skips
  * the attempt. So it is retried at most once per other reset (power-up,
  * watchdog, ...).
+ *
+ * Never touch option bytes that are not in a known good state:
+ * - OPTVERR: the option bytes failed to load (e.g. a power cut during an
+ *   earlier write) and the chip runs on fallback values. Writing now would
+ *   store those fallbacks. Leave the chip alone for SWD recovery.
+ * - RDP other than level 0: someone protected the part on purpose.
  */
 void device_boot0_from_option_bytes(void)
 {
 	const uint32_t optr = FLASH->OPTR;
 
-	if (!(optr & FLASH_OPTR_nSWBOOT0) && (optr & FLASH_OPTR_nBOOT0)) {
+	if (device_reset_is_safe()) {
 		return; /* already set */
 	}
 
 	if (reset_flags & RCC_CSR_OBLRSTF) {
 		return; /* tried already this power-up */
+	}
+
+	if (FLASH->SR & FLASH_SR_OPTVERR) {
+		return;
+	}
+
+	if ((optr & FLASH_OPTR_RDP) != OB_RDP_LEVEL_0) {
+		return;
 	}
 
 	FLASH_OBProgramInitTypeDef ob = {
@@ -205,8 +245,11 @@ void device_boot0_from_option_bytes(void)
 		return;
 	}
 
-	/* A stale error flag makes HAL_FLASHEx_OBProgram() fail without writing. */
-	__HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_ALL_ERRORS);
+	/*
+	 * A stale error flag makes HAL_FLASHEx_OBProgram() fail without writing.
+	 * OPTVERR is known clear here (checked above).
+	 */
+	__HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_ALL_ERRORS & ~FLASH_FLAG_OPTVERR);
 
 	if (HAL_FLASH_OB_Unlock() == HAL_OK) {
 		if (HAL_FLASHEx_OBProgram(&ob) == HAL_OK) {

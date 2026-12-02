@@ -27,6 +27,15 @@
 
 #include "config.h"
 
+#ifdef CONFIG_RESET_ON_FAULT
+/* from now on, reset instead of hanging on a fault (src/interrupts.c) */
+void fault_reset_enable(void);
+#else
+static inline void fault_reset_enable(void)
+{
+}
+#endif
+
 #ifdef CONFIG_WATCHDOG
 void watchdog_init(void);
 void watchdog_kick(void);
