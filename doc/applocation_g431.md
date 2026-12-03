@@ -14,6 +14,7 @@ Bench results on the Pro, against a second gs_usb adapter on a two-node bus (Lin
 - Forced bus-off (both nodes sending the same ID with different data): reported in order as bit errors, warning, passive, bus-off, then "restarted" once, about 133 ms later. No bus-error reports while bus-off. A second bus-off 250 ms later was reported and recovered too.
 - CAN-FD 500k/2M, 64-byte frames, with and without BRS: no loss in bursts or with both sides sending.
   - The first FD run had errors for about 115 ms on both nodes, then none. It didn't happen again in five further tries (restarting either node, switching from classic to FD, after a bus-off). The other adapter's FD support was itself untested, so the cause is open.
+- One-hour load test: 30 min classic 500k (8-byte frames), then 30 min FD 500k/2M (64-byte frames, BRS). Both nodes sent about 950 frames/s at the same time. Result: about 1.7 million frames each way per phase, with no loss and no gaps in the frame counter. No bus errors or error-state changes on either node, no RX overflow and no reset.
 - HSI16 error, measured over USB: +0.04% to +0.1%.
 
 **Not yet tested:** Windows; CAN traffic on the LC board; recovery from a bus held dominant.
