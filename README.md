@@ -1,9 +1,77 @@
-# candleLight_gsusb
+# candleLight_gsusb: AppLocation fork for STM32G431 "CANable 2.0" adapters
 
-> **AppLocation fork.** This fork adds an STM32G431 target, `applocation_g431`, for MKS CANable V2.0-style boards. See [doc/applocation_g431.md](doc/applocation_g431.md). Everything else is upstream [candle-usb/candleLight_fw](https://github.com/candle-usb/candleLight_fw).
+[![AppLocation G431](https://github.com/kbuckham/candleLight_fw/actions/workflows/applocation.yml/badge.svg?branch=applocation-g431)](https://github.com/kbuckham/candleLight_fw/actions/workflows/applocation.yml)
 
-[![Build](https://github.com/candle-usb/candleLight_fw/actions/workflows/ci.yml/badge.svg)](https://github.com/candle-usb/candleLight_fw/actions)
+This fork adds firmware for STM32G431 USB-CAN FD adapters sold as "CANable 2.0": the Makerbase MKS CANable V2.0 and V2.0 Pro, the LC Technology LC_CANABLE_V2.1, and clones of them. Full details are in [doc/applocation_g431.md](doc/applocation_g431.md). Below "Upstream README" is upstream [candle-usb/candleLight_fw](https://github.com/candle-usb/candleLight_fw), unchanged.
 
+This is an AppLocation build. It is not made or supported by Makerbase, LC Technology, the CANable project or upstream candleLight.
+
+## Why this fork
+Upstream candleLight doesn't support the STM32G431. These adapters ship with, or are often flashed with, a "CANable2-MKS" build from upstream pull request [#176](https://github.com/candle-usb/candleLight_fw/pull/176). On our bench that build has three problems:
+- **It stops delivering CAN frames to the PC after a USB reset during traffic.**
+  - The adapter still shows as connected and still acknowledges frames on the bus, but nothing reaches the PC.
+  - Reopening the channel or another USB reset doesn't help. Only unplugging it does.
+  - Seen on the first reset, on two boards.
+  - A flaky cable, an unpowered hub or a power dip can cause such a reset.
+- **A reset while powered starts the ST bootloader instead of the firmware.**
+  - The chip's BOOT0 pin is shared with CAN RX.
+  - Seen 6 times out of 6.
+  - Until the adapter is unplugged, the PC sees "DFU in FS Mode" instead of the adapter.
+- **Its update interface can't enter the bootloader on a G431,** so updating it needs the BOOT0 jumper.
+
+## What this build changes
+- Current upstream candleLight code, including its USB-reset fix, plus further fixes to the USB data path around resets, suspend and endpoint halts.
+- Sets the chip's boot option bytes once, at first start, so every reset starts this firmware. A watchdog and a fault reset then recover a lock-up by themselves.
+- Updates over USB without a jumper (`dfu-util -e`).
+- Bus-off is reported and recovered the way Linux expects: bus-off, then "restarted" after 100 ms. RX overflows are reported.
+- CAN FD with transmitter delay compensation.
+- Trims the internal clocks against USB, because these boards have no crystal.
+
+The full list is in [What's in it](doc/applocation_g431.md#whats-in-it).
+
+## Status: pre-release `v0.1.0-rc1`
+**Checked on Linux** (in-kernel `gs_usb`), on an MKS CANable V2.0 Pro against a second adapter:
+- **USB resets:** 200 during traffic, with no failure. The PR #176 build fails on the first.
+- **Load:** 1 hour with both sides sending at once: 30 min of classic 500 kbit/s, then 30 min of CAN FD 500k/2M with 64-byte frames. About 1.7 million frames each way in each half, with none lost.
+- **Bus-off:** reported and recovered, also twice in a row.
+
+**On Windows:** one user reports it works where the previous firmware kept stalling.
+
+**Not yet tested:**
+- Windows sleep/wake;
+- long runs on the LC board;
+- the clock trim on a board whose clock is far off. The boards tested were already within 0.1%.
+
+## Install
+1. **Download** `applocation_g431_fw.bin` and `SHA256SUMS` from [Releases](https://github.com/kbuckham/candleLight_fw/releases). Check the file with `sha256sum -c SHA256SUMS`.
+2. **Start the ST bootloader:** fit the BOOT jumper (or bridge the BOOT pads) and plug the board in. It appears as "DFU in FS Mode" (USB ID `0483:df11`).
+3. **Back up the old firmware.** You need this to go back. `dfu-util -l` shows the flash size: `64*02Kg` is 128 KB (use `:131072`), `32*02Kg` is 64 KB (use `:65536`).
+   ```shell
+   dfu-util -d 0483:df11 -a 0 -s 0x08000000:131072 -U backup.bin
+   ```
+4. **Flash:**
+   ```shell
+   dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D applocation_g431_fw.bin
+   ```
+5. **Remove the jumper and plug the board in again.** It appears as "AppLocation G431 gs_usb". On Windows it needs no driver install: Windows loads its own WinUSB driver.
+
+On Windows, STM32CubeProgrammer in USB mode can do steps 3 and 4 instead of `dfu-util`. We haven't tried that yet.
+
+## Read this before flashing
+- **After the first start, the BOOT0 jumper no longer works on that board.** Update over USB instead: run `dfu-util -d 1d50:606f -e`, then step 4.
+- **If an update is interrupted and leaves no working firmware, only SWD (an ST-Link) can recover the board.** Use a short, good USB cable.
+- **To go back to other firmware, first set the option byte `nSWBOOT0` back to 1** (the factory value), from the ST bootloader, e.g. with STM32CubeProgrammer. Otherwise the board may need SWD to recover: the PR #176 firmware, for example, can't enter the bootloader on a G431. See [BOOT0 option bytes](doc/applocation_g431.md#boot0-option-bytes-read-before-flashing).
+
+## Problems
+Please [open an issue](https://github.com/kbuckham/candleLight_fw/issues). Include:
+- the board;
+- the operating system;
+- the firmware version;
+- what you saw.
+
+---
+
+## Upstream README
 This is firmware for certain STM32F042x/STM32F072xB-based USB-CAN adapters, notably:
 - candleLight: <https://github.com/HubertD/candleLight> (STM32F072xB)
 - candleLight FD: <https://linux-automation.com/en/products/candlelight-fd.html> (STM32G0B1CBT)
